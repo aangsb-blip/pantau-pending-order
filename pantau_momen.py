@@ -4,7 +4,8 @@
 pantau_momen.py - Pemantau MOMEN XAUUSD (program terpisah dari gold_agent.py)
 
 Tanpa berita dan tanpa AI. Hanya menghitung ulang aturan dua indikator MT4 kamu dengan data Twelve Data:
-  - ATR D1 Panel : bias (skor 3 suara: struktur swing H4, EMA50 H4, harga vs open), zona entry, SL, TP1/2/3.
+  - Panel ATR (M15, disamakan dengan xauusd_structure_analyzer.py): bias (skor 3 suara: swing 12 bar M15, EMA50 H4,
+    harga vs open M15), zona entry, SL (0,5x ATR), TP1/2/3 (1x, 2x, 3x ATR M15) dari harga acuan = open bar H1.
   - Advice MTF   : bias H1 (4 suara: EMA50/200, harga vs EMA200, MACD, SMA10/25).
   - Struktur H1  : HH/HL/LH/LL dengan fractal N bar (sama dengan Advice_MTF v1.20) sebagai WASIT bila
                    kedua indikator bentrok, dan untuk saran pending order.
@@ -20,8 +21,8 @@ Cara pakai:
 Variabel lingkungan wajib: TWELVEDATA_API_KEY, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID (sama dengan gold_agent.py).
 Pengaturan lain bersifat opsional (awalan PANTAU_), lihat bagian KONFIGURASI.
 
-Catatan: semua angka adalah estimasi dari data spot Twelve Data (bukan feed broker). H4 dan D1 disusun dari
-bar H1 dengan batas jam UTC (sama dengan server Exness UTC+0), jadi bisa berbeda tipis dari panel MT4.
+Catatan: semua angka adalah estimasi dari data spot Twelve Data (bukan feed broker). H4 disusun dari bar H1 dan M15 dari
+bar M5 dengan batas jam UTC (sama dengan server Exness UTC+0), jadi bisa berbeda tipis dari panel MT4.
 Belum diuji backtest. Bukan nasihat keuangan.
 """
 import argparse
@@ -55,17 +56,15 @@ def _env(nama, default, tipe=str):
 SYMBOL = "XAU/USD"
 TD_URL = "https://api.twelvedata.com/time_series"
 
-# --- ATR D1 Panel (sama dengan ATR_D1_Panel.mq4) ---
-ATR_TF = _env("PANTAU_ATR_TF", "1day")          # 1day (default), 4h atau 1h
-if ATR_TF not in ("1day", "4h", "1h"):
-    ATR_TF = "1day"
-TF_DETIK = {"1day": 86400, "4h": 14400, "1h": 3600}
-TF_LABEL = {"1day": "D1", "4h": "H4", "1h": "H1"}
-ATR_PERIOD = 14
-SL_ATR_MULT = 1.5        # SL berbasis ATR
-SWING_BUF_ATR = 0.5      # buffer di balik swing
-SWING_BARS = 12          # bar H4 untuk swing high/low
-EMA_PERIOD = 50          # EMA H4
+# --- Panel ATR: disamakan dengan xauusd_structure_analyzer.py (dan ATR_D1_Panel.mq4 dengan TF M15) ---
+ATR_DETIK = 900           # ATR_TF = M15 (diturunkan dari bar M5)
+ATR_LABEL = "M15"
+ATR_PERIOD = 14           # ATR_PERIOD, metode SMA (sama dengan iATR MT4)
+SL_ATR_MULT = _env("PANTAU_SL_ATR_MULT", 0.5, float)   # SL_ATR_MULT (analyzer: 0.5)
+SWING_BUF_ATR = 0.5       # SWING_BUFFER_ATR
+SWING_BARS = 12           # SWING_BARS pada SWING_TF = M15
+EMA_PERIOD = 50           # EMA_TF = H4, EMA_PERIOD = 50
+M5_JUMLAH = 300           # bar M5 yang diambil (cukup untuk ATR beku sebelum jam berjalan, termasuk sesi Jumat saat Senin buka)
 
 # --- Struktur H1 (sama dengan Advice_MTF v1.20) ---
 ADV_MIN_SKOR = _env("PANTAU_ADV_MIN_SKOR", 4, int)   # skor Advice H1 minimum (4 = keempat suara searah, seperti indikator)
@@ -358,25 +357,12 @@ def hitung_kalkulasi(h1_mentah, now_ts):
     skor_adv = sum(votes)
     adv_dir = 1 if skor_adv >= ADV_MIN_SKOR else (-1 if skor_adv <= -ADV_MIN_SKOR else 0)
 
-    # --- ATR D1 Panel: swing H4, EMA50 H4, ATR pada TF ATR ---
+    # --- Panel ATR: EMA50 H4 (ATR dan swing M15 dihitung tiap pengecekan dari bar M5) ---
     h4 = [b for b in agregasi(tutup, 14400) if b[0] + 14400 <= now_ts]
     if len(h4) < EMA_PERIOD + 5:
         raise DataError("riwayat H4 kurang")
-    swH = max(b[2] for b in h4[-SWING_BARS:])
-    swL = min(b[3] for b in h4[-SWING_BARS:])
     e_h4 = ema([b[4] for b in h4], EMA_PERIOD)
     ema1, ema4 = e_h4[-1], e_h4[-4]
-
-    if ATR_TF == "1day":
-        # hari penuh saja (>= 12 bar H1): melewatkan Minggu malam dan hari libur yang pendek
-        bars_atr = [b for b in agregasi(tutup, 86400) if b[0] + 86400 <= now_ts and b[5] >= 12]
-    elif ATR_TF == "4h":
-        bars_atr = h4
-    else:
-        bars_atr = tutup
-    atr = atr_sma(bars_atr, ATR_PERIOD)
-    if atr is None or atr <= 0:
-        raise DataError(f"riwayat {TF_LABEL[ATR_TF]} kurang untuk ATR")
 
     # --- Struktur H1 + bahan saran pending ---
     st = baca_struktur(tutup)
@@ -386,11 +372,10 @@ def hitung_kalkulasi(h1_mentah, now_ts):
         "h1_terakhir": tutup[-1][0],
         "dihitung": now_ts,
         "adv": {"skor": skor_adv, "votes": votes, "dir": adv_dir},
-        "atrp": {"atr": atr, "swH": swH, "swL": swL, "ema1": ema1, "ema4": ema4},
+        "atrp": {"ema1": ema1, "ema4": ema4},
         "st": st,
         "cl1": closes[-1],
         "atr_h1": atr_h1,
-        "h1_baru": [list(b) for b in h1_mentah if b[0] >= now_ts - 30 * 3600],   # untuk bar ATR_TF yang sedang berjalan
     }
 
 
@@ -462,7 +447,7 @@ def ambil_snapshot(state, now, paksa=False):
     now_ts = int(now.timestamp())
     if pasar_tutup(now) and not paksa:
         return None
-    m5 = ambil_seri("5min", 30, state)
+    m5 = ambil_seri("5min", M5_JUMLAH, state)
     if not m5:
         raise DataError("data M5 kosong")
     harga = m5[-1][4]
@@ -482,11 +467,23 @@ def ambil_snapshot(state, now, paksa=False):
         state["calc"] = calc = baru
 
     atrp, adv, st = calc["atrp"], calc["adv"], calc["st"]
-    atr = atrp["atr"]
 
-    # --- bar ATR_TF yang sedang berjalan: gabungan H1 (tersimpan) dan M5 (terbaru) ---
-    awal = now_ts - now_ts % TF_DETIK[ATR_TF]
-    kandidat = [tuple(b) for b in calc["h1_baru"] if b[0] >= awal] + [b for b in m5 if b[0] >= awal]
+    # --- bar M15 dari bar M5; bar M15 yang sudah tutup dan yang sedang berjalan ---
+    awal_h1 = now_ts - now_ts % 3600
+    m15 = agregasi(m5, ATR_DETIK)
+    m15_tutup = [b for b in m15 if b[0] + ATR_DETIK <= now_ts]
+    # ATR dibekukan per bar H1 baru: iATR(shift 1) pada saat bar H1 mulai (sama dengan panel dan analyzer)
+    atr = atr_sma([b for b in m15 if b[0] + ATR_DETIK <= awal_h1], ATR_PERIOD) or atr_sma(m15_tutup, ATR_PERIOD)
+    if not atr or atr <= 0:
+        raise DataError(f"riwayat M15 kurang untuk ATR ({len(m15_tutup)} bar tutup)")
+    if len(m15_tutup) < SWING_BARS:
+        raise DataError("riwayat M15 kurang untuk swing")
+    swH = max(b[2] for b in m15_tutup[-SWING_BARS:])
+    swL = min(b[3] for b in m15_tutup[-SWING_BARS:])
+
+    # --- bar M15 yang sedang berjalan: open, high, low (dari bar M5 di dalamnya) ---
+    awal = now_ts - now_ts % ATR_DETIK
+    kandidat = [b for b in m5 if b[0] >= awal]
     if kandidat:
         kandidat.sort(key=lambda b: b[0])
         d_open = kandidat[0][1]
@@ -497,28 +494,22 @@ def ambil_snapshot(state, now, paksa=False):
     d_high = max(d_high, harga)
     d_low = min(d_low, harga)
 
-    # --- bias ATR D1 Panel ---
-    vS = 1 if harga > atrp["swH"] else (-1 if harga < atrp["swL"] else 0)
+    # --- bias panel ATR ---
+    vS = 1 if harga > swH else (-1 if harga < swL else 0)
     vE = 1 if (harga > atrp["ema1"] and atrp["ema1"] > atrp["ema4"]) else (-1 if (harga < atrp["ema1"] and atrp["ema1"] < atrp["ema4"]) else 0)
     vO = 1 if harga > d_open else (-1 if harga < d_open else 0)
     skor_d1 = vS + vE + vO
     d1 = 1 if skor_d1 >= 2 else (-1 if skor_d1 <= -2 else 0)
     terpakai = (d_high - d_low) / atr * 100.0
 
-    # --- acuan beku (update tiap bar H1 baru, seperti panel) ---
-    awal_h1 = now_ts - now_ts % 3600
-    anc = state.get("anchor")
-    if not anc or anc.get("ref") != awal_h1 or anc.get("atr") != atr:
-        anc = {"ref": awal_h1, "harga": harga, "atr": atr}
-        state["anchor"] = anc
-    a = anc["harga"]
-    swH, swL = atrp["swH"], atrp["swL"]
+    # --- harga acuan SL/TP = open bar H1 yang sedang berjalan (MT4 membekukan Bid saat bar H1 baru mulai) ---
+    jam_bars = sorted([b for b in m5 if b[0] >= awal_h1], key=lambda b: b[0])
+    a = jam_bars[0][1] if jam_bars else harga
     sl_buy = min(a - SL_ATR_MULT * atr, swL - SWING_BUF_ATR * atr)
     sl_sell = max(a + SL_ATR_MULT * atr, swH + SWING_BUF_ATR * atr)
 
     # --- ekstrem jam berjalan (untuk saran pending) ---
-    awal_jam = awal_h1
-    jam = [b for b in m5 if b[0] >= awal_jam]
+    jam = jam_bars
     hi_live = max([b[2] for b in jam] + [harga])
     lo_live = min([b[3] for b in jam] + [harga])
 
@@ -549,7 +540,7 @@ def _sg(v):
 def susun_pesan(s, now, paksa=False):
     kes = s["kes"]
     kode, arah = kes["kode"], kes["arah"]
-    tfl = TF_LABEL[ATR_TF]
+    tfl = ATR_LABEL
     d1_nama = "BULLISH" if s["d1"] > 0 else ("BEARISH" if s["d1"] < 0 else "NETRAL")
     adv = s["adv"]
     adv_nama = "NAIK" if adv["dir"] > 0 else ("TURUN" if adv["dir"] < 0 else "NETRAL")
@@ -559,9 +550,9 @@ def susun_pesan(s, now, paksa=False):
     if kode == "SEARAH":
         judul = f"{nama_arah(arah)} (searah) | keyakinan {kes['yakin']}"
     elif kode == "PULLBACK":
-        judul = f"{nama_arah(arah)} - PULLBACK dalam tren {tfl} (Advice H1 {nama_arah(adv_arah)})"
+        judul = f"{nama_arah(arah)} - ATR {tfl} dan struktur H1 searah, Advice H1 ({nama_arah(adv_arah)}) belum menyusul"
     elif kode == "BALIK":
-        judul = f"TUNGGU - kemungkinan BALIK ARAH ke {nama_arah(adv_arah)}, ATR {tfl} masih {nama_arah(d1_arah)}"
+        judul = f"TUNGGU - Advice H1 dan struktur H1 searah {nama_arah(adv_arah)}, ATR {tfl} masih {nama_arah(d1_arah)}"
     elif kode == "BENTROK":
         judul = f"TUNGGU - ATR {tfl} {nama_arah(d1_arah)} vs Advice H1 {nama_arah(adv_arah)}, struktur H1 tidak memihak"
     elif kode == "SEBELAH":
@@ -633,7 +624,7 @@ def kirim_telegram(pesan):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     for i in range(0, len(pesan), 4000):
         res = requests.post(url, data={"chat_id": chat, "text": pesan[i:i + 4000]}, timeout=15)
-        print("Status Telegram:", res.status_code)
+        print("Status Telegram:", res.status_code)      # tanpa isi balasan (aman bila log repo publik)
         res.raise_for_status()
 
 
@@ -716,7 +707,7 @@ def jalankan_sekali(paksa=False, dry=False):
         return 0
 
     kes = snap["kes"]
-    print(f"{waktu_wita(now)} | harga {fmt(snap['harga'])} | ATR {TF_LABEL[ATR_TF]} {snap['skor_d1']:+d} | "
+    print(f"{waktu_wita(now)} | harga {fmt(snap['harga'])} | ATR {ATR_LABEL} {snap['skor_d1']:+d} | "
           f"Advice H1 {snap['adv']['skor']:+d}/4 | struktur {nama_struktur(snap['st'])} | kesimpulan {kes['key']}")
 
     if putuskan_kirim(snap, state, now, paksa):
