@@ -1,0 +1,777 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+pantau_momen.py - Pemantau MOMEN XAUUSD (program terpisah dari gold_agent.py)
+
+Tanpa berita dan tanpa AI. Hanya menghitung ulang aturan dua indikator MT4 kamu dengan data Twelve Data:
+  - ATR D1 Panel : bias (skor 3 suara: struktur swing H4, EMA50 H4, harga vs open), zona entry, SL, TP1/2/3.
+  - Advice MTF   : bias H1 (4 suara: EMA50/200, harga vs EMA200, MACD, SMA10/25).
+  - Struktur H1  : HH/HL/LH/LL dengan fractal N bar (sama dengan Advice_MTF v1.20) sebagai WASIT bila
+                   kedua indikator bentrok, dan untuk saran pending order.
+Lalu menyusun satu KESIMPULAN dan mengirimnya ke Telegram yang sama dengan gold_agent.py, HANYA saat ada momen
+(arah BUY/SELL jelas dan bertahan beberapa menit), sekali per momen, bukan per jam atau per menit.
+
+Cara pakai:
+  python pantau_momen.py --once                 satu kali pengecekan (untuk GitHub Actions)
+  python pantau_momen.py --loop                 terus-menerus (untuk server/PC, default tiap 5 menit)
+  python pantau_momen.py --once --kirim-sekarang   kirim laporan saat ini, abaikan penyaring (tes)
+  python pantau_momen.py --once --dry-run          cetak saja, tidak kirim dan tidak menyimpan status
+
+Variabel lingkungan wajib: TWELVEDATA_API_KEY, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID (sama dengan gold_agent.py).
+Pengaturan lain bersifat opsional (awalan PANTAU_), lihat bagian KONFIGURASI.
+
+Catatan: semua angka adalah estimasi dari data spot Twelve Data (bukan feed broker). H4 dan D1 disusun dari
+bar H1 dengan batas jam UTC (sama dengan server Exness UTC+0), jadi bisa berbeda tipis dari panel MT4.
+Belum diuji backtest. Bukan nasihat keuangan.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import traceback
+from datetime import datetime, timezone, timedelta
+
+import requests
+
+UTC = timezone.utc
+WITA = timezone(timedelta(hours=8))
+
+
+# =====================================================================
+# KONFIGURASI (semua bisa diganti lewat variabel lingkungan PANTAU_*)
+# =====================================================================
+def _env(nama, default, tipe=str):
+    v = os.environ.get(nama, "").strip()
+    if v == "":
+        return default
+    try:
+        return tipe(v)
+    except ValueError:
+        return default
+
+
+SYMBOL = "XAU/USD"
+TD_URL = "https://api.twelvedata.com/time_series"
+
+# --- ATR D1 Panel (sama dengan ATR_D1_Panel.mq4) ---
+ATR_TF = _env("PANTAU_ATR_TF", "1day")          # 1day (default), 4h atau 1h
+if ATR_TF not in ("1day", "4h", "1h"):
+    ATR_TF = "1day"
+TF_DETIK = {"1day": 86400, "4h": 14400, "1h": 3600}
+TF_LABEL = {"1day": "D1", "4h": "H4", "1h": "H1"}
+ATR_PERIOD = 14
+SL_ATR_MULT = 1.5        # SL berbasis ATR
+SWING_BUF_ATR = 0.5      # buffer di balik swing
+SWING_BARS = 12          # bar H4 untuk swing high/low
+EMA_PERIOD = 50          # EMA H4
+
+# --- Struktur H1 (sama dengan Advice_MTF v1.20) ---
+ADV_MIN_SKOR = _env("PANTAU_ADV_MIN_SKOR", 4, int)   # skor Advice H1 minimum (4 = keempat suara searah, seperti indikator)
+FRAKTAL_N = _env("PANTAU_FRAKTAL_N", 2, int)
+MIN_SWING_ATR = _env("PANTAU_MIN_SWING_ATR", 0.5, float)
+SCAN_BAR = 400
+
+# --- Saran pending (sama dengan Advice_MTF v1.20) ---
+FIB = _env("PANTAU_FIB", 0.5, float)
+MIN_LEG_ATR = _env("PANTAU_MIN_LEG_ATR", 1.0, float)
+SL_BUF_ATR = _env("PANTAU_SL_BUF_ATR", 0.25, float)
+RR = _env("PANTAU_RR", 2.0, float)
+EXPIRE_JAM = _env("PANTAU_EXPIRE_JAM", 24, int)
+
+# --- Penyaring pesan ---
+USED_TELAT = _env("PANTAU_USED_TELAT", 80.0, float)       # ATR terpakai >= ini: label TELAT
+KONFIRMASI_MENIT = _env("PANTAU_KONFIRMASI_MENIT", 10, int)   # kesimpulan harus bertahan sekian menit
+JEDA_MENIT = _env("PANTAU_JEDA_MENIT", 30, int)           # jarak minimal antar pesan
+KIRIM_KODE = set(k.strip().upper() for k in _env("PANTAU_KIRIM", "SEARAH,PULLBACK").split(",") if k.strip())   # hanya yang punya arah jelas
+RESET_MENIT = _env("PANTAU_RESET_MENIT", 120, int)         # arah harus hilang selama ini sebelum arah yang sama boleh dikirim lagi
+MAKS_PANGGILAN = _env("PANTAU_MAKS_PANGGILAN", 500, int)  # batas panggilan Twelve Data per hari (kuota gratis 800 dibagi dengan gold_agent)
+HEARTBEAT_JAM = _env("PANTAU_HEARTBEAT_JAM", 0, int)      # 0 = mati
+INTERVAL_DETIK = _env("PANTAU_INTERVAL", 300, int)        # hanya untuk --loop
+STATE_PATH = _env("PANTAU_STATE", "pantau_state.json")
+
+
+class DataError(Exception):
+    pass
+
+
+# =====================================================================
+# UTILITAS
+# =====================================================================
+def fmt(x):
+    return f"{x:.2f}"
+
+
+def sgn(x):
+    return 1 if x > 0 else (-1 if x < 0 else 0)
+
+
+def nama_arah(a):
+    return "BUY" if a > 0 else ("SELL" if a < 0 else "-")
+
+
+def waktu_wita(now):
+    bln = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+    w = now.astimezone(WITA)
+    return f"{w.day} {bln[w.month - 1]} {w.strftime('%H:%M')} WITA"
+
+
+def pasar_tutup(now):
+    """Emas: tutup Jumat ~22:00 UTC sampai Minggu ~23:00 UTC."""
+    wd = now.weekday()
+    if wd == 5:
+        return True
+    if wd == 4 and now.hour >= 22:
+        return True
+    if wd == 6 and now.hour < 23:
+        return True
+    return False
+
+
+# =====================================================================
+# STATE (disimpan antar pengecekan)
+# =====================================================================
+def muat_state():
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            s = json.load(f)
+            if isinstance(s, dict):
+                return s
+    except Exception:
+        pass
+    return {}
+
+
+def simpan_state(state):
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE_PATH)
+
+
+# =====================================================================
+# DATA (Twelve Data)
+# =====================================================================
+def _parse_waktu(s):
+    s = s.strip()
+    if len(s) > 10:
+        d = datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+    else:
+        d = datetime.strptime(s, "%Y-%m-%d")
+    return int(d.replace(tzinfo=UTC).timestamp())
+
+
+def ambil_seri(interval, jumlah, state):
+    """Kembalikan list bar urut lama->baru: (t_awal_epoch, open, high, low, close). Bar terakhir bisa bar berjalan."""
+    kunci = os.environ.get("TWELVEDATA_API_KEY", "").strip()
+    if not kunci:
+        raise DataError("TWELVEDATA_API_KEY kosong")
+    api = state.setdefault("api", {})
+    hari = datetime.now(UTC).strftime("%Y-%m-%d")
+    if api.get("hari") != hari:
+        api["hari"] = hari
+        api["n"] = 0
+    if api.get("n", 0) >= MAKS_PANGGILAN:
+        raise DataError(f"batas panggilan Twelve Data harian tercapai ({MAKS_PANGGILAN}); naikkan PANTAU_MAKS_PANGGILAN bila perlu")
+    api["n"] = api.get("n", 0) + 1
+    try:
+        res = requests.get(
+            TD_URL,
+            params={"symbol": SYMBOL, "interval": interval, "outputsize": jumlah,
+                    "timezone": "UTC", "apikey": kunci},
+            timeout=25,
+        )
+        data = res.json()
+    except Exception as e:
+        raise DataError(f"{interval}: {e}")
+    if "values" not in data:
+        raise DataError(f"{interval}: {data.get('message') or str(data)[:200]}")
+    bars = {}
+    for v in data["values"]:
+        try:
+            t = _parse_waktu(v["datetime"])
+            bars[t] = (t, float(v["open"]), float(v["high"]), float(v["low"]), float(v["close"]))
+        except (KeyError, ValueError):
+            continue
+    return [bars[t] for t in sorted(bars)]
+
+
+# =====================================================================
+# MATEMATIKA INDIKATOR
+# =====================================================================
+def ema(nilai, periode):
+    a = 2.0 / (periode + 1)
+    out = []
+    e = nilai[0]
+    for v in nilai:
+        e = a * v + (1 - a) * e
+        out.append(e)
+    return out
+
+
+def agregasi(bars, ukuran):
+    """Gabungkan bar H1 menjadi bar ukuran detik (14400 = H4, 86400 = D1) dengan batas jam UTC.
+    Hasil: [awal, o, h, l, c, jumlah_bar]."""
+    out = []
+    cur = None
+    for t, o, h, l, c in bars:
+        k = t - t % ukuran
+        if cur is None or cur[0] != k:
+            if cur is not None:
+                out.append(cur)
+            cur = [k, o, h, l, c, 1]
+        else:
+            if h > cur[2]:
+                cur[2] = h
+            if l < cur[3]:
+                cur[3] = l
+            cur[4] = c
+            cur[5] += 1
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+def atr_sma(bars, periode=14):
+    """ATR = rata-rata True Range periode bar terakhir (sama dengan iATR MT4). bars: urut lama->baru, indeks 2=h 3=l 4=c."""
+    if len(bars) < periode + 1:
+        return None
+    total = 0.0
+    for i in range(len(bars) - periode, len(bars)):
+        h, l, pc = bars[i][2], bars[i][3], bars[i - 1][4]
+        total += max(h - l, abs(h - pc), abs(l - pc))
+    return total / periode
+
+
+def atr_di(bars, i, periode=14):
+    """iATR pada bar indeks i (rata-rata TR bar i-13..i)."""
+    if i < periode:
+        return None
+    total = 0.0
+    for j in range(i - periode + 1, i + 1):
+        h, l, pc = bars[j][2], bars[j][3], bars[j - 1][4]
+        total += max(h - l, abs(h - pc), abs(l - pc))
+    return total / periode
+
+
+# =====================================================================
+# STRUKTUR H1: fractal N bar (sama dengan Advice_MTF v1.20)
+# =====================================================================
+def _fraktal_high(bars, i, n, min_atr):
+    hk = bars[i][2]
+    for j in range(1, n + 1):
+        if bars[i - j][2] >= hk:      # kiri (lebih lama): harus lebih rendah
+            return False
+        if bars[i + j][2] > hk:       # kanan (lebih baru): tidak boleh lebih tinggi
+            return False
+    if min_atr > 0:
+        lo_l = min(bars[i - m][3] for m in range(1, n + 1))
+        lo_r = min(bars[i + m][3] for m in range(1, n + 1))
+        a = atr_di(bars, i)
+        if a is not None and a > 0 and (hk - max(lo_l, lo_r)) < min_atr * a:
+            return False
+    return True
+
+
+def _fraktal_low(bars, i, n, min_atr):
+    lk = bars[i][3]
+    for j in range(1, n + 1):
+        if bars[i - j][3] <= lk:
+            return False
+        if bars[i + j][3] < lk:
+            return False
+    if min_atr > 0:
+        hi_l = max(bars[i - m][2] for m in range(1, n + 1))
+        hi_r = max(bars[i + m][2] for m in range(1, n + 1))
+        a = atr_di(bars, i)
+        if a is not None and a > 0 and (min(hi_l, hi_r) - lk) < min_atr * a:
+            return False
+    return True
+
+
+def baca_struktur(bars):
+    """bars: bar H1 yang SUDAH tutup (lama->baru). Cari 2 swing high dan 2 swing low terbaru yang sudah terkonfirmasi."""
+    n = max(1, min(10, FRAKTAL_N))
+    L = len(bars)
+    highs, lows = [], []                      # (indeks, harga)
+    i_min = max(n, L - SCAN_BAR)
+    for i in range(L - n - 1, i_min - 1, -1):
+        if len(highs) < 2 and _fraktal_high(bars, i, n, MIN_SWING_ATR):
+            highs.append((i, bars[i][2]))
+        if len(lows) < 2 and _fraktal_low(bars, i, n, MIN_SWING_ATR):
+            lows.append((i, bars[i][3]))
+        if len(highs) >= 2 and len(lows) >= 2:
+            break
+    if len(highs) < 2 or len(lows) < 2:
+        return {"ok": False}
+    (ih1, h1), (_, h2) = highs
+    (il1, l1), (_, l2) = lows
+    hv = 1 if h1 > h2 else (-1 if h1 < h2 else 0)
+    lv = 1 if l1 > l2 else (-1 if l1 < l2 else 0)
+    d = 1 if (hv > 0 and lv > 0) else (-1 if (hv < 0 and lv < 0) else 0)
+    return {
+        "ok": True, "dir": d, "hv": hv, "lv": lv,
+        "h1": h1, "h2": h2, "l1": l1, "l2": l2,
+        "hi_sejak_l1": max(b[2] for b in bars[il1:]),   # titik tertinggi sejak bar swing low terakhir
+        "lo_sejak_h1": min(b[3] for b in bars[ih1:]),   # titik terendah sejak bar swing high terakhir
+    }
+
+
+def nama_struktur(st):
+    if not st.get("ok"):
+        return "belum siap"
+    d, hv, lv = st["dir"], st["hv"], st["lv"]
+    pasangan = ("HH" if hv > 0 else ("LH" if hv < 0 else "EH")) + "+" + ("HL" if lv > 0 else ("LL" if lv < 0 else "EL"))
+    if d > 0:
+        nama = "NAIK"
+    elif d < 0:
+        nama = "TURUN"
+    elif hv > 0 and lv < 0:
+        nama = "MELEBAR"
+    elif hv < 0 and lv > 0:
+        nama = "MENYEMPIT"
+    else:
+        nama = "RANGE"
+    return f"{nama} ({pasangan})"
+
+
+# =====================================================================
+# KALKULASI LAMBAT (dihitung ulang tiap bar H1 baru tutup)
+# =====================================================================
+def hitung_kalkulasi(h1_mentah, now_ts):
+    tutup = [b for b in h1_mentah if b[0] + 3600 <= now_ts]
+    if len(tutup) < 300:
+        raise DataError(f"riwayat H1 kurang ({len(tutup)} bar, perlu 300+)")
+    closes = [b[4] for b in tutup]
+
+    # --- Advice MTF: bias H1 (bar H1 terakhir yang sudah tutup) ---
+    e50 = ema(closes, 50)[-1]
+    e200 = ema(closes, 200)[-1]
+    e12, e26 = ema(closes, 12), ema(closes, 26)
+    macd = [a - b for a, b in zip(e12, e26)]
+    mm = macd[-1]
+    ms = sum(macd[-9:]) / 9.0               # sinyal MACD MT4 = SMA 9 dari garis MACD
+    s10 = sum(closes[-10:]) / 10.0
+    s25 = sum(closes[-25:]) / 25.0
+    votes = [sgn(e50 - e200), sgn(closes[-1] - e200), sgn(mm - ms), sgn(s10 - s25)]
+    skor_adv = sum(votes)
+    adv_dir = 1 if skor_adv >= ADV_MIN_SKOR else (-1 if skor_adv <= -ADV_MIN_SKOR else 0)
+
+    # --- ATR D1 Panel: swing H4, EMA50 H4, ATR pada TF ATR ---
+    h4 = [b for b in agregasi(tutup, 14400) if b[0] + 14400 <= now_ts]
+    if len(h4) < EMA_PERIOD + 5:
+        raise DataError("riwayat H4 kurang")
+    swH = max(b[2] for b in h4[-SWING_BARS:])
+    swL = min(b[3] for b in h4[-SWING_BARS:])
+    e_h4 = ema([b[4] for b in h4], EMA_PERIOD)
+    ema1, ema4 = e_h4[-1], e_h4[-4]
+
+    if ATR_TF == "1day":
+        # hari penuh saja (>= 12 bar H1): melewatkan Minggu malam dan hari libur yang pendek
+        bars_atr = [b for b in agregasi(tutup, 86400) if b[0] + 86400 <= now_ts and b[5] >= 12]
+    elif ATR_TF == "4h":
+        bars_atr = h4
+    else:
+        bars_atr = tutup
+    atr = atr_sma(bars_atr, ATR_PERIOD)
+    if atr is None or atr <= 0:
+        raise DataError(f"riwayat {TF_LABEL[ATR_TF]} kurang untuk ATR")
+
+    # --- Struktur H1 + bahan saran pending ---
+    st = baca_struktur(tutup)
+    atr_h1 = atr_sma(tutup, ATR_PERIOD)
+
+    return {
+        "h1_terakhir": tutup[-1][0],
+        "dihitung": now_ts,
+        "adv": {"skor": skor_adv, "votes": votes, "dir": adv_dir},
+        "atrp": {"atr": atr, "swH": swH, "swL": swL, "ema1": ema1, "ema4": ema4},
+        "st": st,
+        "cl1": closes[-1],
+        "atr_h1": atr_h1,
+        "h1_baru": [list(b) for b in h1_mentah if b[0] >= now_ts - 30 * 3600],   # untuk bar ATR_TF yang sedang berjalan
+    }
+
+
+# =====================================================================
+# KALKULASI LIVE (tiap pengecekan, dari harga M5 terbaru)
+# =====================================================================
+def hitung_pending(arah, st, atr_h1, harga, hi_live, lo_live, cl1):
+    """Saran limit searah `arah` (+1/-1) dari swing H1 pelindung. Kembali (dict|None, catatan|None)."""
+    if not st.get("ok"):
+        return None, "struktur H1 belum siap"
+    if not atr_h1 or atr_h1 <= 0:
+        return None, "ATR H1 belum tersedia"
+    fib = min(0.9, max(0.1, FIB))
+    buf = SL_BUF_ATR * atr_h1
+    if arah > 0:
+        lo = st["l1"]
+        hi = max(st["hi_sejak_l1"], hi_live)
+        if cl1 < lo:
+            return None, f"struktur H1 patah: tutup < low {fmt(lo)}"
+        if harga < lo:
+            return None, f"harga di bawah low {fmt(lo)}, tunggu H1 tutup"
+        if hi - lo < MIN_LEG_ATR * atr_h1:
+            return None, f"ayunan H1 terakhir < {MIN_LEG_ATR:.1f}x ATR, terlalu kecil"
+        entry = hi - fib * (hi - lo)
+        if harga - entry <= 0:
+            return None, f"harga sudah di zona beli (<= {fmt(entry)})"
+        sl = lo - buf
+        tp = entry + RR * (entry - sl)
+        return {"tipe": "BUY LIMIT", "entry": entry, "sl": sl, "tp": tp, "batal": lo, "arah": 1}, None
+    hi = st["h1"]
+    lo = min(st["lo_sejak_h1"], lo_live)
+    if cl1 > hi:
+        return None, f"struktur H1 patah: tutup > high {fmt(hi)}"
+    if harga > hi:
+        return None, f"harga di atas high {fmt(hi)}, tunggu H1 tutup"
+    if hi - lo < MIN_LEG_ATR * atr_h1:
+        return None, f"ayunan H1 terakhir < {MIN_LEG_ATR:.1f}x ATR, terlalu kecil"
+    entry = lo + fib * (hi - lo)
+    if entry - harga <= 0:
+        return None, f"harga sudah di zona jual (>= {fmt(entry)})"
+    sl = hi + buf
+    tp = entry - RR * (sl - entry)
+    return {"tipe": "SELL LIMIT", "entry": entry, "sl": sl, "tp": tp, "batal": hi, "arah": -1}, None
+
+
+def simpulkan(d1, adv, st_dir, telat):
+    """Kesimpulan dari ATR D1 (d1), Advice H1 (adv) dan struktur H1 sebagai wasit (st_dir). Semua -1/0/+1."""
+    if d1 == 0 and adv == 0:
+        return {"kode": None, "arah": 0, "yakin": "", "key": None}
+    if d1 != 0 and adv != 0:
+        if d1 == adv:
+            kode, arah = "SEARAH", d1
+            yakin = "KUAT" if st_dir == arah else "SEDANG"
+            if telat and yakin == "KUAT":
+                yakin = "SEDANG"
+        elif st_dir == d1:
+            kode, arah, yakin = "PULLBACK", d1, ""
+        elif st_dir == adv:
+            kode, arah, yakin = "BALIK", 0, ""
+        else:
+            kode, arah, yakin = "BENTROK", 0, ""
+    else:
+        kode, arah, yakin = "SEBELAH", 0, ""
+    return {"kode": kode, "arah": arah, "yakin": yakin, "key": f"{kode}|{arah}|{yakin}"}
+
+
+def ambil_snapshot(state, now, paksa=False):
+    """Ambil data, hitung semua, kembalikan snapshot. Kembali None bila pasar tutup/data basi (bukan error)."""
+    now_ts = int(now.timestamp())
+    if pasar_tutup(now) and not paksa:
+        return None
+    m5 = ambil_seri("5min", 30, state)
+    if not m5:
+        raise DataError("data M5 kosong")
+    harga = m5[-1][4]
+    basi = now_ts - (m5[-1][0] + 300) > 1800
+    if basi and not paksa:
+        return None
+
+    # --- kalkulasi lambat: hanya bila bar H1 baru sudah tutup ---
+    calc = state.get("calc")
+    h1_diharap = (now_ts - now_ts % 3600) - 3600          # awal bar H1 terakhir yang seharusnya sudah tutup
+    if (not calc) or (calc.get("h1_terakhir", 0) < h1_diharap and now_ts - calc.get("dicoba", 0) >= 300):
+        if calc is not None:
+            calc["dicoba"] = now_ts
+        h1 = ambil_seri("1h", 1500, state)
+        baru = hitung_kalkulasi(h1, now_ts)
+        baru["dicoba"] = now_ts
+        state["calc"] = calc = baru
+
+    atrp, adv, st = calc["atrp"], calc["adv"], calc["st"]
+    atr = atrp["atr"]
+
+    # --- bar ATR_TF yang sedang berjalan: gabungan H1 (tersimpan) dan M5 (terbaru) ---
+    awal = now_ts - now_ts % TF_DETIK[ATR_TF]
+    kandidat = [tuple(b) for b in calc["h1_baru"] if b[0] >= awal] + [b for b in m5 if b[0] >= awal]
+    if kandidat:
+        kandidat.sort(key=lambda b: b[0])
+        d_open = kandidat[0][1]
+        d_high = max(b[2] for b in kandidat)
+        d_low = min(b[3] for b in kandidat)
+    else:
+        d_open = d_high = d_low = harga
+    d_high = max(d_high, harga)
+    d_low = min(d_low, harga)
+
+    # --- bias ATR D1 Panel ---
+    vS = 1 if harga > atrp["swH"] else (-1 if harga < atrp["swL"] else 0)
+    vE = 1 if (harga > atrp["ema1"] and atrp["ema1"] > atrp["ema4"]) else (-1 if (harga < atrp["ema1"] and atrp["ema1"] < atrp["ema4"]) else 0)
+    vO = 1 if harga > d_open else (-1 if harga < d_open else 0)
+    skor_d1 = vS + vE + vO
+    d1 = 1 if skor_d1 >= 2 else (-1 if skor_d1 <= -2 else 0)
+    terpakai = (d_high - d_low) / atr * 100.0
+
+    # --- acuan beku (update tiap bar H1 baru, seperti panel) ---
+    awal_h1 = now_ts - now_ts % 3600
+    anc = state.get("anchor")
+    if not anc or anc.get("ref") != awal_h1 or anc.get("atr") != atr:
+        anc = {"ref": awal_h1, "harga": harga, "atr": atr}
+        state["anchor"] = anc
+    a = anc["harga"]
+    swH, swL = atrp["swH"], atrp["swL"]
+    sl_buy = min(a - SL_ATR_MULT * atr, swL - SWING_BUF_ATR * atr)
+    sl_sell = max(a + SL_ATR_MULT * atr, swH + SWING_BUF_ATR * atr)
+
+    # --- ekstrem jam berjalan (untuk saran pending) ---
+    awal_jam = awal_h1
+    jam = [b for b in m5 if b[0] >= awal_jam]
+    hi_live = max([b[2] for b in jam] + [harga])
+    lo_live = min([b[3] for b in jam] + [harga])
+
+    st_dir = st["dir"] if st.get("ok") else 0
+    telat = terpakai >= USED_TELAT
+    kes = simpulkan(d1, adv["dir"], st_dir, telat)
+
+    pend, catatan_pend = None, None
+    if kes["arah"] != 0:
+        pend, catatan_pend = hitung_pending(kes["arah"], st, calc["atr_h1"], harga, hi_live, lo_live, calc["cl1"])
+
+    return {
+        "harga": harga, "basi": basi, "tutup": pasar_tutup(now),
+        "d1": d1, "skor_d1": skor_d1, "v_d1": (vS, vE, vO), "atr": atr, "terpakai": terpakai, "telat": telat,
+        "adv": adv, "st": st, "kes": kes,
+        "anc": a, "swH": swH, "swL": swL, "sl_buy": sl_buy, "sl_sell": sl_sell,
+        "pend": pend, "catatan_pend": catatan_pend,
+    }
+
+
+# =====================================================================
+# PESAN TELEGRAM
+# =====================================================================
+def _sg(v):
+    return "+" if v > 0 else ("-" if v < 0 else "0")
+
+
+def susun_pesan(s, now, paksa=False):
+    kes = s["kes"]
+    kode, arah = kes["kode"], kes["arah"]
+    tfl = TF_LABEL[ATR_TF]
+    d1_nama = "BULLISH" if s["d1"] > 0 else ("BEARISH" if s["d1"] < 0 else "NETRAL")
+    adv = s["adv"]
+    adv_nama = "NAIK" if adv["dir"] > 0 else ("TURUN" if adv["dir"] < 0 else "NETRAL")
+    adv_arah = adv["dir"]
+    d1_arah = s["d1"]
+
+    if kode == "SEARAH":
+        judul = f"{nama_arah(arah)} (searah) | keyakinan {kes['yakin']}"
+    elif kode == "PULLBACK":
+        judul = f"{nama_arah(arah)} - PULLBACK dalam tren {tfl} (Advice H1 {nama_arah(adv_arah)})"
+    elif kode == "BALIK":
+        judul = f"TUNGGU - kemungkinan BALIK ARAH ke {nama_arah(adv_arah)}, ATR {tfl} masih {nama_arah(d1_arah)}"
+    elif kode == "BENTROK":
+        judul = f"TUNGGU - ATR {tfl} {nama_arah(d1_arah)} vs Advice H1 {nama_arah(adv_arah)}, struktur H1 tidak memihak"
+    elif kode == "SEBELAH":
+        siapa, a2 = (f"ATR {tfl}", d1_arah) if d1_arah != 0 else ("Advice H1", adv_arah)
+        judul = f"INFO - hanya {siapa} yang jelas ({nama_arah(a2)}), belum ada arah gabungan"
+    else:
+        judul = "tidak ada arah jelas (kedua indikator netral)"
+
+    baris = [f"🔔 MOMEN XAUUSD | {waktu_wita(now)}", f"KESIMPULAN: {judul}"]
+    if s["telat"] and kode is not None:
+        baris.append(f"⚠️ TELAT: ATR {tfl} terpakai {s['terpakai']:.0f}%, jangan kejar market")
+    if paksa and (s["tutup"] or s["basi"]):
+        baris.append("(pasar tutup atau data basi: angka dari data terakhir)")
+    baris.append(f"Harga: {fmt(s['harga'])}")
+    baris.append("")
+    vS, vE, vO = s["v_d1"]
+    vt = " ".join(("E" if i == 0 else "H" if i == 1 else "M" if i == 2 else "S") + _sg(v) for i, v in enumerate(adv["votes"]))
+    baris.append(f"BIAS ATR {tfl}: {s['skor_d1']:+d} ({d1_nama}) [struktur {_sg(vS)} EMA {_sg(vE)} open {_sg(vO)}]")
+    baris.append(f"BIAS Advice H1: {adv['skor']:+d}/4 ({adv_nama}) [{vt}]")
+    baris.append(f"Struktur H1: {nama_struktur(s['st'])}")
+    baris.append("")
+
+    a = s["anc"]
+    atr = s["atr"]
+
+    def blok_buy():
+        return [f"ZONA BUY: {fmt(s['swL'])} - {fmt(a)}",
+                f"TP1 {fmt(a + atr)} | TP2 {fmt(a + 2 * atr)} | TP3 {fmt(a + 3 * atr)}  (SL {fmt(s['sl_buy'])})"]
+
+    def blok_sell():
+        return [f"ZONA SELL: {fmt(a)} - {fmt(s['swH'])}",
+                f"TP1 {fmt(a - atr)} | TP2 {fmt(a - 2 * atr)} | TP3 {fmt(a - 3 * atr)}  (SL {fmt(s['sl_sell'])})"]
+
+    if arah > 0:
+        baris += blok_buy()
+    elif arah < 0:
+        baris += blok_sell()
+    else:
+        baris.append("(arah belum jelas: angka referensi untuk dua sisi)")
+        baris += blok_sell()
+        baris += blok_buy()
+
+    p = s["pend"]
+    if arah != 0:
+        if p:
+            baris.append(f"PENDING: {p['tipe']} {fmt(p['entry'])} | SL {fmt(p['sl'])} | TP {fmt(p['tp'])}")
+            tanda = "<" if p["arah"] > 0 else ">"
+            baris.append(f"  batal bila H1 tutup {tanda} {fmt(p['batal'])} | berlaku {EXPIRE_JAM} jam")
+            baris.append(f"ARAH MARKET: {nama_arah(arah)}, tunggu harga ke {fmt(p['entry'])} (jangan kejar)")
+        else:
+            baris.append("PENDING: tidak ada saran")
+            baris.append(f"  {s['catatan_pend']}")
+            baris.append(f"ARAH MARKET: {nama_arah(arah)}, belum ada level pending yang valid")
+    else:
+        baris.append("PENDING: tidak ada saran (arah belum jelas)")
+        baris.append("ARAH MARKET: TUNGGU")
+    baris.append("")
+    baris.append(f"ATR {tfl} {fmt(atr)} | terpakai {s['terpakai']:.0f}% | acuan harga Twelve Data (spot), bisa beda tipis dari MT4")
+    return "\n".join(baris)
+
+
+def kirim_telegram(pesan):
+    raw = os.environ.get("TELEGRAM_TOKEN", "")
+    m = re.search(r"\d+:[A-Za-z0-9_-]+", raw)
+    token = m.group(0) if m else raw.strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat:
+        raise DataError("TELEGRAM_TOKEN / TELEGRAM_CHAT_ID kosong")
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    for i in range(0, len(pesan), 4000):
+        res = requests.post(url, data={"chat_id": chat, "text": pesan[i:i + 4000]}, timeout=15)
+        print("Status Telegram:", res.status_code, res.text[:120])
+        res.raise_for_status()
+
+
+# =====================================================================
+# KEPUTUSAN KIRIM (hanya saat ada momen)
+# =====================================================================
+def putuskan_kirim(snap, state, now, paksa):
+    """Kembali True bila pesan harus dikirim sekarang.
+    Satu pesan per 'momen' = per ARAH jelas (BUY atau SELL). Keluar-masuk zona entry, pindah SEARAH <-> PULLBACK,
+    atau naik-turun keyakinan TIDAK mengirim ulang. Arah yang sama baru boleh dikirim lagi setelah arah jelas
+    hilang minimal PANTAU_RESET_MENIT. Arah berlawanan dikirim bila sudah bertahan KONFIRMASI_MENIT."""
+    if paksa:
+        return True
+    ts = int(now.timestamp())
+    arah = snap["kes"]["arah"] if snap["kes"]["kode"] in KIRIM_KODE else 0
+    k = state.setdefault("kirim", {})
+    if arah == 0:
+        if not k.get("tanpa_sejak"):
+            k["tanpa_sejak"] = ts
+        k["cand"], k["cand_sejak"] = 0, 0
+        if ts - k["tanpa_sejak"] >= RESET_MENIT * 60:
+            k["last_arah"] = 0                        # momen benar-benar berakhir
+        return False
+    k["tanpa_sejak"] = 0
+    if k.get("cand") != arah:
+        k["cand"], k["cand_sejak"] = arah, ts
+    if ts - k["cand_sejak"] < KONFIRMASI_MENIT * 60 - 60:     # toleransi 1 menit untuk jitter jadwal
+        return False
+    if arah == k.get("last_arah", 0):
+        return False
+    if ts - k.get("last_ts", 0) < JEDA_MENIT * 60:
+        return False
+    return True
+
+
+def catat_terkirim(snap, state, now):
+    k = state.setdefault("kirim", {})
+    k["last_arah"] = snap["kes"]["arah"] if snap["kes"]["kode"] in KIRIM_KODE else 0
+    k["last_ts"] = int(now.timestamp())
+
+
+def catat_gagal(state, e, now, dry):
+    gagal = state.setdefault("gagal", {"n": 0, "alert_ts": 0})
+    gagal["n"] += 1
+    print(f"[GAGAL {gagal['n']}x] {e}")
+    ts = int(now.timestamp())
+    if not dry and gagal["n"] >= 3 and ts - gagal.get("alert_ts", 0) >= 6 * 3600:
+        try:
+            kirim_telegram(f"⚠️ Pemantau momen: pengecekan gagal {gagal['n']}x berturut-turut.\n{str(e)[:300]}")
+            gagal["alert_ts"] = ts
+        except Exception as e2:
+            print("Gagal mengirim peringatan:", e2)
+
+
+# =====================================================================
+# SATU SIKLUS
+# =====================================================================
+def jalankan_sekali(paksa=False, dry=False):
+    now = datetime.now(UTC)
+    state = muat_state()
+    try:
+        snap = ambil_snapshot(state, now, paksa)
+        state.setdefault("gagal", {"n": 0, "alert_ts": state.get("gagal", {}).get("alert_ts", 0)})["n"] = 0
+    except DataError as e:
+        catat_gagal(state, e, now, dry)
+        if not dry:
+            simpan_state(state)
+        return 1
+    except Exception as e:                       # galat tak terduga: jangan matikan loop
+        traceback.print_exc()
+        catat_gagal(state, DataError(f"galat program: {e}"), now, dry)
+        if not dry:
+            simpan_state(state)
+        return 1
+
+    if snap is None:
+        print(f"{waktu_wita(now)} | pasar tutup atau data basi, dilewati")
+        if not dry:
+            simpan_state(state)
+        return 0
+
+    kes = snap["kes"]
+    print(f"{waktu_wita(now)} | harga {fmt(snap['harga'])} | ATR {TF_LABEL[ATR_TF]} {snap['skor_d1']:+d} | "
+          f"Advice H1 {snap['adv']['skor']:+d}/4 | struktur {nama_struktur(snap['st'])} | kesimpulan {kes['key']}")
+
+    if putuskan_kirim(snap, state, now, paksa):
+        pesan = susun_pesan(snap, now, paksa)
+        if dry:
+            print("---- DRY RUN, pesan tidak dikirim ----\n" + pesan)
+        else:
+            try:
+                kirim_telegram(pesan)
+                if not paksa:
+                    catat_terkirim(snap, state, now)
+            except Exception as e:
+                print("Gagal kirim Telegram:", e)
+                catat_gagal(state, DataError(f"Telegram: {e}"), now, dry)
+
+    if HEARTBEAT_JAM > 0 and not dry:
+        ts = int(now.timestamp())
+        hb = state.get("hb", 0)
+        if hb == 0:
+            state["hb"] = ts
+        elif ts - hb >= HEARTBEAT_JAM * 3600:
+            try:
+                kirim_telegram(f"💚 Pemantau momen hidup | {waktu_wita(now)} | kesimpulan terakhir: {kes['key'] or 'tidak ada'}")
+                state["hb"] = ts
+            except Exception as e:
+                print("Gagal kirim heartbeat:", e)
+
+    if not dry:
+        simpan_state(state)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Pemantau momen XAUUSD (ATR D1 + Advice MTF + struktur H1)")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--once", action="store_true", help="satu kali pengecekan (default)")
+    g.add_argument("--loop", action="store_true", help="terus-menerus, sejajar dengan penutupan candle M5")
+    ap.add_argument("--kirim-sekarang", action="store_true", help="kirim laporan saat ini, abaikan penyaring")
+    ap.add_argument("--dry-run", action="store_true", help="cetak saja, tidak kirim dan tidak menyimpan status")
+    args = ap.parse_args()
+
+    if not args.loop:
+        sys.exit(jalankan_sekali(paksa=args.kirim_sekarang, dry=args.dry_run))
+
+    print(f"Mode loop, interval {INTERVAL_DETIK} detik. Ctrl+C untuk berhenti.")
+    while True:
+        try:
+            jalankan_sekali(paksa=args.kirim_sekarang, dry=args.dry_run)
+        except Exception:
+            traceback.print_exc()
+        args.kirim_sekarang = False                  # paksa hanya untuk siklus pertama
+        t = time.time()
+        tunggu = (int(t // INTERVAL_DETIK) + 1) * INTERVAL_DETIK + 8 - t   # 8 detik setelah candle tutup
+        time.sleep(max(5, tunggu))
+
+
+if __name__ == "__main__":
+    main()
