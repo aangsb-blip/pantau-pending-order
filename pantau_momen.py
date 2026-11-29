@@ -633,7 +633,7 @@ def kirim_telegram(pesan):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     for i in range(0, len(pesan), 4000):
         res = requests.post(url, data={"chat_id": chat, "text": pesan[i:i + 4000]}, timeout=15)
-        print("Status Telegram:", res.status_code, res.text[:120])
+        print("Status Telegram:", res.status_code)
         res.raise_for_status()
 
 
