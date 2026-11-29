@@ -1,1 +1,66 @@
+name: Pantau Momen XAUUSD
 
+on:
+  # Tombol manual. Centang "kirim_tes" untuk memaksa satu laporan sekarang (uji coba).
+  workflow_dispatch:
+    inputs:
+      kirim_tes:
+        description: "Kirim laporan sekarang, abaikan penyaring momen"
+        type: boolean
+        default: false
+
+  # Dipicu dari luar (Google Apps Script) seperti jadwal_agent.yml:
+  # POST /repos/<pemilik>/<repo>/dispatches dengan {"event_type": "jalankan-pantau"}
+  repository_dispatch:
+    types: [jalankan-pantau]
+
+  # Cron sengaja tidak dipakai (jadwal GitHub sering telat). Kalau mau cadangan, tambahkan:
+  # schedule:
+  #   - cron: "*/30 * * * *"
+
+# Hanya satu run pada satu waktu; run yang menunggu tidak membatalkan yang berjalan.
+concurrency:
+  group: pantau-momen
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pantau:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ambil kode repository
+        uses: actions/checkout@v4
+
+      - name: Siapkan Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instal library (hanya requests)
+        run: pip install requests
+
+      # Status (kesimpulan terakhir yang dikirim, cache perhitungan H1) disimpan antar run lewat cache.
+      - name: Pulihkan status terakhir
+        uses: actions/cache/restore@v4
+        with:
+          path: pantau_state.json
+          key: pantau-state-${{ github.run_id }}
+          restore-keys: |
+            pantau-state-
+
+      - name: Jalankan pemantau momen
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python pantau_momen.py --once ${{ inputs.kirim_tes == true && '--kirim-sekarang' || '' }}
+
+      - name: Simpan status
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: pantau_state.json
+          key: pantau-state-${{ github.run_id }}
