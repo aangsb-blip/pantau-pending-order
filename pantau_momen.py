@@ -9,7 +9,8 @@ Tanpa berita dan tanpa AI. Hanya menghitung ulang aturan dua indikator MT4 kamu 
   - Advice MTF   : bias H1 (4 suara: EMA50/200, harga vs EMA200, MACD, SMA10/25).
   - Struktur H1  : HH/HL/LH/LL dengan fractal N bar (sama dengan Advice_MTF v1.20) sebagai WASIT bila
                    kedua indikator bentrok, dan untuk saran pending order.
-Lalu menyusun satu KESIMPULAN dan mengirimnya ke Telegram yang sama dengan gold_agent.py, HANYA saat ada momen
+Juga mendeteksi GERAK BESAR (rentang 30 menit >= 2x ATR M15) tanpa menunggu bias, dan mengirim SINYAL CEPAT bila hanya satu
+indikator yang jelas. Lalu menyusun satu KESIMPULAN dan mengirimnya ke Telegram yang sama dengan gold_agent.py, HANYA saat ada momen
 (arah BUY/SELL jelas dan bertahan beberapa menit), sekali per momen, bukan per jam atau per menit.
 
 Cara pakai:
@@ -81,10 +82,15 @@ EXPIRE_JAM = _env("PANTAU_EXPIRE_JAM", 24, int)
 
 # --- Penyaring pesan ---
 USED_TELAT = _env("PANTAU_USED_TELAT", 80.0, float)       # ATR terpakai >= ini: label TELAT
-KONFIRMASI_MENIT = _env("PANTAU_KONFIRMASI_MENIT", 10, int)   # kesimpulan harus bertahan sekian menit
-JEDA_MENIT = _env("PANTAU_JEDA_MENIT", 30, int)           # jarak minimal antar pesan
-KIRIM_KODE = set(k.strip().upper() for k in _env("PANTAU_KIRIM", "SEARAH,PULLBACK").split(",") if k.strip())   # hanya yang punya arah jelas
-RESET_MENIT = _env("PANTAU_RESET_MENIT", 120, int)         # arah harus hilang selama ini sebelum arah yang sama boleh dikirim lagi
+KONFIRMASI_MENIT = _env("PANTAU_KONFIRMASI_MENIT", 5, int)    # arah harus bertahan sekian menit (2 pengecekan berurutan bila dijadwalkan tiap 5 menit)
+JEDA_MENIT = _env("PANTAU_JEDA_MENIT", 15, int)           # jarak minimal antar pesan arah
+KIRIM_KODE = set(k.strip().upper() for k in _env("PANTAU_KIRIM", "SEARAH,PULLBACK,SEBELAH").split(",") if k.strip())   # SEBELAH = sinyal cepat (hanya satu indikator jelas)
+RESET_MENIT = _env("PANTAU_RESET_MENIT", 60, int)          # arah harus hilang selama ini sebelum arah yang sama boleh dikirim lagi
+# --- Gerak besar (tidak bergantung pada bias): rentang high-low dalam IMPULS_BAR bar M5 terakhir >= IMPULS_ATR x ATR M15 ---
+IMPULS_AKTIF = _env("PANTAU_IMPULS", 1, int) != 0
+IMPULS_ATR = _env("PANTAU_IMPULS_ATR", 2.0, float)
+IMPULS_BAR = _env("PANTAU_IMPULS_BAR", 6, int)               # 6 bar M5 = 30 menit
+IMPULS_JEDA_MENIT = _env("PANTAU_IMPULS_JEDA", 30, int)      # arah yang sama paling cepat dikirim ulang sekian menit; arah berlawanan 10 menit
 MAKS_PANGGILAN = _env("PANTAU_MAKS_PANGGILAN", 500, int)  # batas panggilan Twelve Data per hari (kuota gratis 800 dibagi dengan gold_agent)
 HEARTBEAT_JAM = _env("PANTAU_HEARTBEAT_JAM", 0, int)      # 0 = mati
 INTERVAL_DETIK = _env("PANTAU_INTERVAL", 300, int)        # hanya untuk --loop
@@ -422,9 +428,11 @@ def hitung_pending(arah, st, atr_h1, harga, hi_live, lo_live, cl1):
 
 
 def simpulkan(d1, adv, st_dir, telat):
-    """Kesimpulan dari ATR D1 (d1), Advice H1 (adv) dan struktur H1 sebagai wasit (st_dir). Semua -1/0/+1."""
+    """Kesimpulan dari panel ATR (d1), Advice H1 (adv) dan struktur H1 sebagai wasit (st_dir). Semua -1/0/+1.
+    arah = arah gabungan (dipakai untuk pending); arah_sinyal = arah yang dikirim ke Telegram
+    (untuk SEBELAH: arah indikator yang jelas, sebagai sinyal cepat)."""
     if d1 == 0 and adv == 0:
-        return {"kode": None, "arah": 0, "yakin": "", "key": None}
+        return {"kode": None, "arah": 0, "arah_sinyal": 0, "yakin": "", "key": None}
     if d1 != 0 and adv != 0:
         if d1 == adv:
             kode, arah = "SEARAH", d1
@@ -439,7 +447,32 @@ def simpulkan(d1, adv, st_dir, telat):
             kode, arah, yakin = "BENTROK", 0, ""
     else:
         kode, arah, yakin = "SEBELAH", 0, ""
-    return {"kode": kode, "arah": arah, "yakin": yakin, "key": f"{kode}|{arah}|{yakin}"}
+    arah_sinyal = arah if arah != 0 else ((d1 or adv) if kode == "SEBELAH" else 0)
+    return {"kode": kode, "arah": arah, "arah_sinyal": arah_sinyal, "yakin": yakin, "key": f"{kode}|{arah}|{yakin}"}
+
+
+def deteksi_impuls(m5, harga, atr, now_ts):
+    """Gerak besar: rentang high-low dalam IMPULS_BAR bar M5 terakhir (hanya bar dalam jendela waktu, jadi celah akhir pekan
+    tidak ikut) >= IMPULS_ATR x ATR M15. Arah = urutan ekstrem (low lebih dulu = naik)."""
+    if not IMPULS_AKTIF or not atr or atr <= 0:
+        return None
+    seg = [b for b in m5 if b[0] >= now_ts - IMPULS_BAR * 300]
+    if len(seg) < 3:
+        return None
+    hi = max(b[2] for b in seg)
+    lo = min(b[3] for b in seg)
+    rentang = hi - lo
+    if rentang < IMPULS_ATR * atr:
+        return None
+    t_hi = min(b[0] for b in seg if b[2] == hi)
+    t_lo = min(b[0] for b in seg if b[3] == lo)
+    if t_lo < t_hi:
+        arah = 1
+    elif t_lo > t_hi:
+        arah = -1
+    else:
+        arah = 1 if harga >= (hi + lo) / 2.0 else -1
+    return {"arah": arah, "rentang": rentang, "kali": rentang / atr, "hi": hi, "lo": lo, "menit": IMPULS_BAR * 5}
 
 
 def ambil_snapshot(state, now, paksa=False):
@@ -517,6 +550,8 @@ def ambil_snapshot(state, now, paksa=False):
     telat = terpakai >= USED_TELAT
     kes = simpulkan(d1, adv["dir"], st_dir, telat)
 
+    impuls = deteksi_impuls(m5, harga, atr, now_ts)
+
     pend, catatan_pend = None, None
     if kes["arah"] != 0:
         pend, catatan_pend = hitung_pending(kes["arah"], st, calc["atr_h1"], harga, hi_live, lo_live, calc["cl1"])
@@ -526,7 +561,7 @@ def ambil_snapshot(state, now, paksa=False):
         "d1": d1, "skor_d1": skor_d1, "v_d1": (vS, vE, vO), "atr": atr, "terpakai": terpakai, "telat": telat,
         "adv": adv, "st": st, "kes": kes,
         "anc": a, "swH": swH, "swL": swL, "sl_buy": sl_buy, "sl_sell": sl_sell,
-        "pend": pend, "catatan_pend": catatan_pend,
+        "pend": pend, "catatan_pend": catatan_pend, "impuls": impuls,
     }
 
 
@@ -556,8 +591,10 @@ def susun_pesan(s, now, paksa=False):
     elif kode == "BENTROK":
         judul = f"TUNGGU - ATR {tfl} {nama_arah(d1_arah)} vs Advice H1 {nama_arah(adv_arah)}, struktur H1 tidak memihak"
     elif kode == "SEBELAH":
-        siapa, a2 = (f"ATR {tfl}", d1_arah) if d1_arah != 0 else ("Advice H1", adv_arah)
-        judul = f"INFO - hanya {siapa} yang jelas ({nama_arah(a2)}), belum ada arah gabungan"
+        if d1_arah != 0:
+            judul = f"SINYAL CEPAT {nama_arah(d1_arah)} - hanya ATR {tfl} yang jelas, Advice H1 belum mendukung (risiko melawan arah H1)"
+        else:
+            judul = f"SINYAL LAMBAT {nama_arah(adv_arah)} - hanya Advice H1 yang jelas, ATR {tfl} masih netral"
     else:
         judul = "tidak ada arah jelas (kedua indikator netral)"
 
@@ -586,9 +623,10 @@ def susun_pesan(s, now, paksa=False):
         return [f"ZONA SELL: {fmt(a)} - {fmt(s['swH'])}",
                 f"TP1 {fmt(a - atr)} | TP2 {fmt(a - 2 * atr)} | TP3 {fmt(a - 3 * atr)}  (SL {fmt(s['sl_sell'])})"]
 
-    if arah > 0:
+    arah_blok = kes.get("arah_sinyal", arah)
+    if arah_blok > 0:
         baris += blok_buy()
-    elif arah < 0:
+    elif arah_blok < 0:
         baris += blok_sell()
     else:
         baris.append("(arah belum jelas: angka referensi untuk dua sisi)")
@@ -612,6 +650,37 @@ def susun_pesan(s, now, paksa=False):
     baris.append("")
     baris.append(f"ATR {tfl} {fmt(atr)} | terpakai {s['terpakai']:.0f}% | acuan harga Twelve Data (spot), bisa beda tipis dari MT4")
     return "\n".join(baris)
+
+
+def susun_pesan_impuls(s, imp, now):
+    tfl = ATR_LABEL
+    adv = s["adv"]
+    nama = "NAIK" if imp["arah"] > 0 else "TURUN"
+    awal, akhir = (imp["lo"], imp["hi"]) if imp["arah"] > 0 else (imp["hi"], imp["lo"])
+    return "\n".join([
+        f"⚡ GERAK BESAR XAUUSD | {waktu_wita(now)}",
+        f"{nama} {fmt(imp['rentang'])} dalam {imp['menit']} menit ({imp['kali']:.1f}x ATR {tfl} {fmt(s['atr'])})",
+        f"{fmt(awal)} -> {fmt(akhir)} | harga sekarang {fmt(s['harga'])}",
+        f"Bias: ATR {tfl} {s['skor_d1']:+d} | Advice H1 {adv['skor']:+d}/4 | Struktur H1 {nama_struktur(s['st'])}",
+        f"Swing {tfl}: high {fmt(s['swH'])} | low {fmt(s['swL'])}",
+        "Catatan: gerak secepat ini rawan sapuan dan balik arah. Jangan mengejar; tunggu pullback atau konfirmasi.",
+    ])
+
+
+def putuskan_impuls(imp, state, now, paksa):
+    """Gerak besar dikirim tanpa konfirmasi. Arah sama: paling cepat tiap IMPULS_JEDA_MENIT; arah berlawanan: 10 menit."""
+    if imp is None:
+        return False
+    if paksa:
+        return True
+    st = state.setdefault("impuls", {"arah": 0, "ts": 0})
+    ts = int(now.timestamp())
+    jeda = IMPULS_JEDA_MENIT * 60 if st.get("arah") == imp["arah"] else 600
+    return ts - st.get("ts", 0) >= jeda
+
+
+def catat_impuls(imp, state, now):
+    state["impuls"] = {"arah": imp["arah"], "ts": int(now.timestamp())}
 
 
 def kirim_telegram(pesan):
@@ -639,7 +708,7 @@ def putuskan_kirim(snap, state, now, paksa):
     if paksa:
         return True
     ts = int(now.timestamp())
-    arah = snap["kes"]["arah"] if snap["kes"]["kode"] in KIRIM_KODE else 0
+    arah = snap["kes"].get("arah_sinyal", snap["kes"]["arah"]) if snap["kes"]["kode"] in KIRIM_KODE else 0
     k = state.setdefault("kirim", {})
     if arah == 0:
         if not k.get("tanpa_sejak"):
@@ -662,7 +731,7 @@ def putuskan_kirim(snap, state, now, paksa):
 
 def catat_terkirim(snap, state, now):
     k = state.setdefault("kirim", {})
-    k["last_arah"] = snap["kes"]["arah"] if snap["kes"]["kode"] in KIRIM_KODE else 0
+    k["last_arah"] = snap["kes"].get("arah_sinyal", snap["kes"]["arah"]) if snap["kes"]["kode"] in KIRIM_KODE else 0
     k["last_ts"] = int(now.timestamp())
 
 
@@ -721,6 +790,23 @@ def jalankan_sekali(paksa=False, dry=False):
                     catat_terkirim(snap, state, now)
             except Exception as e:
                 print("Gagal kirim Telegram:", e)
+                catat_gagal(state, DataError(f"Telegram: {e}"), now, dry)
+
+    imp = snap.get("impuls")
+    if imp:
+        print(f"  gerak besar terdeteksi: {'naik' if imp['arah'] > 0 else 'turun'} {fmt(imp['rentang'])} "
+              f"({imp['kali']:.1f}x ATR) dalam {imp['menit']} menit")
+    if putuskan_impuls(imp, state, now, paksa):
+        pesan_i = susun_pesan_impuls(snap, imp, now)
+        if dry:
+            print("---- DRY RUN, pesan gerak besar tidak dikirim ----\n" + pesan_i)
+        else:
+            try:
+                kirim_telegram(pesan_i)
+                if not paksa:
+                    catat_impuls(imp, state, now)
+            except Exception as e:
+                print("Gagal kirim pesan gerak besar:", e)
                 catat_gagal(state, DataError(f"Telegram: {e}"), now, dry)
 
     if HEARTBEAT_JAM > 0 and not dry:
