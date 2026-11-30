@@ -598,7 +598,7 @@ def susun_pesan(s, now, paksa=False):
     else:
         judul = "tidak ada arah jelas (kedua indikator netral)"
 
-    baris = [f"🔔 MOMEN XAUUSD | {waktu_wita(now)}", f"KESIMPULAN: {judul}"]
+    baris = [f"🔔 MOMENTUM GOLD | {waktu_wita(now)}", f"KESIMPULAN: {judul}"]
     if s["telat"] and kode is not None:
         baris.append(f"⚠️ TELAT: ATR {tfl} terpakai {s['terpakai']:.0f}%, jangan kejar market")
     if paksa and (s["tutup"] or s["basi"]):
@@ -658,7 +658,7 @@ def susun_pesan_impuls(s, imp, now):
     nama = "NAIK" if imp["arah"] > 0 else "TURUN"
     awal, akhir = (imp["lo"], imp["hi"]) if imp["arah"] > 0 else (imp["hi"], imp["lo"])
     return "\n".join([
-        f"⚡ GERAK BESAR XAUUSD | {waktu_wita(now)}",
+        f"⚡ BIG TREND GOLD | {waktu_wita(now)}",
         f"{nama} {fmt(imp['rentang'])} dalam {imp['menit']} menit ({imp['kali']:.1f}x ATR {tfl} {fmt(s['atr'])})",
         f"{fmt(awal)} -> {fmt(akhir)} | harga sekarang {fmt(s['harga'])}",
         f"Bias: ATR {tfl} {s['skor_d1']:+d} | Advice H1 {adv['skor']:+d}/4 | Struktur H1 {nama_struktur(s['st'])}",
