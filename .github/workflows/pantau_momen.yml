@@ -53,6 +53,7 @@ jobs:
 
       - name: Jalankan pemantau momen
         env:
+          PANTAU_HEARTBEAT_JAM: "6"
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
