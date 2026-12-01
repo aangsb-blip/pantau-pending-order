@@ -1,11 +1,16 @@
 name: Trading Plan Harian XAUUSD
 
 on:
-  # Jadwal dipicu dari Apps Script "Pantau XAUUSD" (cekDanKirimTradingPlan, ~06:30 WITA Senin-Jumat). Timeframe M15..
+  # Jadwal dipicu dari Apps Script "Pantau XAUUSD" (cekDanKirimTradingPlan): 3x per sesi,
+  # ~10 menit sebelum jam-jam impulsif (Pagi, Siang, Malam WITA), Senin-Jumat. Timeframe M15..
   # Cron GitHub sengaja tidak dipakai (sering telat & bisa dobel kirim).
   workflow_dispatch:          # tombol "Run workflow" manual
   repository_dispatch:        # pemicu dari Google Apps Script
     types: [trading_plan]
+
+concurrency:
+  group: trading-plan
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -20,8 +25,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install requests pandas numpy matplotlib
-      - run: python trading_plan_harian.py
+      - name: Kirim trading plan
+        run: python trading_plan_harian.py
         env:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SESI_LABEL: ${{ github.event.client_payload.label }}

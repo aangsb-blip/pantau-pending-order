@@ -28,6 +28,7 @@ R_TP = (1.5, 2.5, 4.0)    # TP dalam kelipatan risiko (R)
 ZONA_ATR = 0.5            # tebal zona entry = 0.5 x ATR M15
 SL_ATR = 1.0              # SL = 1 x ATR di luar zona
 TZ = "Asia/Makassar"
+LABEL = os.getenv("SESI_LABEL", "").strip()   # dari Apps Script, mis. "Sesi Pagi · impulsif 08:15–08:30"
 
 # ---------------------------------------------------------------- data
 def ambil_data():
@@ -161,8 +162,8 @@ def gambar(df, p, path):
     lo = min(d["low"].min(), sl, tp3); hi = max(d["high"].max(), sl, tp3)
     ax.set_ylim(lo - (hi - lo) * .05, hi + (hi - lo) * .05)
     ax.tick_params(colors="white"); ax.grid(alpha=.2)
-    ax.set_title("XAUUSD · M15", fontsize=9, loc="left", color="white")
-    tgl = p["waktu"].strftime("%d %b %Y")
+    ax.set_title("XAUUSD · M15" + (f"   |   {LABEL}" if LABEL else ""), fontsize=9, loc="left", color="white")
+    tgl = p["waktu"].strftime("%d %b %Y %H:%M")
     fig.text(.05, .93, f"TRADING PLAN XAUUSD / GOLD (M15) — {tgl}", color="white", fontsize=15, weight="bold")
     fig.text(.05, .03, f"Prediksi: {p['kekuatan']}  |  {p['arah']} {bawah:,.2f}–{atas:,.2f}  |  "
              f"SL {sl:,.2f}", color="#ffb703", fontsize=10.5, weight="bold")
@@ -173,7 +174,8 @@ def gambar(df, p, path):
 def teks_plan(p):
     b, a = p["zona"]
     tp = "\n".join(f"TP{i+1}: {v:,.2f}" for i, v in enumerate(p["tps"]))
-    return (f"📊 <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y}\n"
+    sesi = f"⏰ {LABEL}\n" if LABEL else ""
+    return (f"📊 <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
             f"Harga terakhir: {p['harga']:,.2f}\n"
             f"Prediksi: <b>{p['kekuatan']}</b>\n\n"
             f"<b>{p['arah']} AREA: {b:,.2f} – {a:,.2f}</b>\n"
