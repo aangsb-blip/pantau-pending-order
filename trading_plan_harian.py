@@ -1,7 +1,7 @@
 """
 trading_plan_harian.py
 Kirim TRADING PLAN XAUUSD harian (gambar chart + teks) ke Telegram.
-Data: Twelve Data (XAU/USD, H4). Tanpa AI, murni aturan teknikal.
+Data: Twelve Data (XAU/USD, M15). Tanpa AI, murni aturan teknikal.
 
 Secret / env yang dibutuhkan:
   TWELVEDATA_API_KEY  -> API key Twelve Data (sama dengan pantau_momen.py)
@@ -20,12 +20,12 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
 SIMBOL = "XAU/USD"
-TF = "4h"
-JUMLAH_BAR = 200
-TAMPIL_BAR = 90           # candle yang digambar
-LOOKBACK_SWING = 12       # 12 bar H4 = 2 hari, untuk cari swing high/low
+TF = "15min"
+JUMLAH_BAR = 320          # >200 supaya EMA200 valid
+TAMPIL_BAR = 96           # 96 candle M15 = 24 jam terakhir
+LOOKBACK_SWING = 16       # 16 bar M15 = 4 jam, untuk cari swing high/low
 R_TP = (1.5, 2.5, 4.0)    # TP dalam kelipatan risiko (R)
-ZONA_ATR = 0.5            # tebal zona entry = 0.5 x ATR H4
+ZONA_ATR = 0.5            # tebal zona entry = 0.5 x ATR M15
 SL_ATR = 1.0              # SL = 1 x ATR di luar zona
 TZ = "Asia/Makassar"
 
@@ -48,12 +48,12 @@ def ambil_data():
 def data_contoh():
     rng = np.random.default_rng(3)
     n = JUMLAH_BAR
-    trend = np.concatenate([np.linspace(4150, 3460, n - 25), np.linspace(3460, 3690, 25)])
-    close = trend + rng.normal(0, 12, n)
+    trend = np.concatenate([np.linspace(3720, 3600, n - 60), np.linspace(3600, 3660, 60)])
+    close = trend + rng.normal(0, 3, n)
     open_ = np.r_[close[0], close[:-1]]
-    high = np.maximum(open_, close) + rng.uniform(3, 25, n)
-    low = np.minimum(open_, close) - rng.uniform(3, 25, n)
-    t = pd.date_range(end=pd.Timestamp.now().floor("4h"), periods=n, freq="4h")
+    high = np.maximum(open_, close) + rng.uniform(1, 6, n)
+    low = np.minimum(open_, close) - rng.uniform(1, 6, n)
+    t = pd.date_range(end=pd.Timestamp.now().floor("15min"), periods=n, freq="15min")
     return pd.DataFrame({"datetime": t, "open": open_, "high": high, "low": low, "close": close})
 
 # ---------------------------------------------------------------- logika plan
@@ -87,7 +87,7 @@ def hitung_plan(df):
         tps = [entry - k * risk for k in R_TP]
         geser = min(0, akhir["low"].min() - tps[0])   # TP1 minimal di swing low terdekat
         tps = [v + geser for v in tps]
-        batal = f"H4 close di atas {atas:,.2f}"
+        batal = f"M15 close di atas {atas:,.2f}"
     else:
         bawah = min(akhir["low"].min(), harga - 0.25 * atr)
         atas = bawah + ZONA_ATR * atr
@@ -97,7 +97,7 @@ def hitung_plan(df):
         tps = [entry + k * risk for k in R_TP]
         geser = max(0, akhir["high"].max() - tps[0])  # TP1 minimal di swing high terdekat
         tps = [v + geser for v in tps]
-        batal = f"H4 close di bawah {bawah:,.2f}"
+        batal = f"M15 close di bawah {bawah:,.2f}"
 
     return dict(arah=arah, kekuatan=kekuatan, harga=harga, atr=atr,
                 ema50=e50, ema200=e200, zona=(bawah, atas), entry=entry,
@@ -156,14 +156,14 @@ def gambar(df, p, path):
 
     langkah = max(1, n // 6)
     ax.set_xticks(range(0, n, langkah))
-    ax.set_xticklabels([d["datetime"].iloc[i].strftime("%d %b") for i in range(0, n, langkah)])
+    ax.set_xticklabels([d["datetime"].iloc[i].strftime("%d/%m %H:%M") for i in range(0, n, langkah)])
     ax.set_xlim(-1, n + ext)
     lo = min(d["low"].min(), sl, tp3); hi = max(d["high"].max(), sl, tp3)
     ax.set_ylim(lo - (hi - lo) * .05, hi + (hi - lo) * .05)
     ax.tick_params(colors="white"); ax.grid(alpha=.2)
-    ax.set_title("XAUUSD · H4", fontsize=9, loc="left", color="white")
+    ax.set_title("XAUUSD · M15", fontsize=9, loc="left", color="white")
     tgl = p["waktu"].strftime("%d %b %Y")
-    fig.text(.05, .93, f"TRADING PLAN XAUUSD / GOLD — {tgl}", color="white", fontsize=15, weight="bold")
+    fig.text(.05, .93, f"TRADING PLAN XAUUSD / GOLD (M15) — {tgl}", color="white", fontsize=15, weight="bold")
     fig.text(.05, .03, f"Prediksi: {p['kekuatan']}  |  {p['arah']} {bawah:,.2f}–{atas:,.2f}  |  "
              f"SL {sl:,.2f}", color="#ffb703", fontsize=10.5, weight="bold")
     plt.subplots_adjust(top=.87, bottom=.11, left=.07, right=.84)
@@ -173,14 +173,14 @@ def gambar(df, p, path):
 def teks_plan(p):
     b, a = p["zona"]
     tp = "\n".join(f"TP{i+1}: {v:,.2f}" for i, v in enumerate(p["tps"]))
-    return (f"📊 <b>TRADING PLAN XAUUSD</b> — {p['waktu']:%a, %d %b %Y}\n"
+    return (f"📊 <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y}\n"
             f"Harga terakhir: {p['harga']:,.2f}\n"
             f"Prediksi: <b>{p['kekuatan']}</b>\n\n"
             f"<b>{p['arah']} AREA: {b:,.2f} – {a:,.2f}</b>\n"
             f"SL: {p['sl']:,.2f}\n{tp}\n"
             f"R:R ≈ " + " / ".join(f"1:{abs(v - p['entry']) / p['risk']:.1f}" for v in p["tps"]) + "\n\n"
             f"❌ Batal jika {p['batal']}\n"
-            f"ATR H4: {p['atr']:,.2f} | EMA50: {p['ema50']:,.2f} | EMA200: {p['ema200']:,.2f}\n"
+            f"ATR M15: {p['atr']:,.2f} | EMA50: {p['ema50']:,.2f} | EMA200: {p['ema200']:,.2f}\n"
             f"<i>Skenario teknikal, bukan kepastian. Cek kalender berita sebelum entry.</i>")
 
 def kirim(path, caption):

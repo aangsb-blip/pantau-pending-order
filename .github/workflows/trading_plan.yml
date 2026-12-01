@@ -1,7 +1,7 @@
 name: Trading Plan Harian XAUUSD
 
 on:
-  # Jadwal dipicu dari Apps Script "Pantau XAUUSD" (cekDanKirimTradingPlan, ~06:30 WITA Senin-Jumat).
+  # Jadwal dipicu dari Apps Script "Pantau XAUUSD" (cekDanKirimTradingPlan, ~06:30 WITA Senin-Jumat). Timeframe M15..
   # Cron GitHub sengaja tidak dipakai (sering telat & bisa dobel kirim).
   workflow_dispatch:          # tombol "Run workflow" manual
   repository_dispatch:        # pemicu dari Google Apps Script
