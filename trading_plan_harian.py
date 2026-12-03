@@ -25,8 +25,15 @@ JUMLAH_BAR = 320          # >200 supaya EMA200 valid
 TAMPIL_BAR = 96           # 96 candle M15 = 24 jam terakhir
 LOOKBACK_SWING = 16       # 16 bar M15 = 4 jam, untuk cari swing high/low
 R_TP = (1.5, 2.5, 4.0)    # TP dalam kelipatan risiko (R)
-ZONA_ATR = 0.5            # tebal zona entry = 0.5 x ATR M15
+ZONA_ATR = 0.5            # tebal zona entry minimal = 0.5 x ATR M15
 SL_ATR = 1.0              # SL = 1 x ATR di luar zona
+# Aturan 1: area entry dari gelombang (leg) impuls terakhir, bukan swing lama
+RETRACE = (0.30, 0.60)    # zona entry = retrace 30%-60% dari leg terakhir
+# Aturan 2: filter kondisi -> "TIDAK ADA SETUP"
+BATAS_ATR_TERPAKAI = 1.00 # gerak hari ini >= 100% ATR D1 -> jangan kejar
+BATAS_JARAK_D1 = 0.40     # area entry lebih jauh dari 40% ATR D1 -> tidak relevan
+ATR_D1_PERIODE = 14
+JAM_AWAL_HARI = 8         # awal hari = 08:00 WITA (= 00:00 waktu server/GMT, sama dengan Peta Harian)
 TZ = "Asia/Makassar"
 LABEL = os.getenv("SESI_LABEL", "").strip()   # dari Apps Script, mis. "Sesi Pagi · impulsif 08:15–08:30"
 
@@ -45,6 +52,44 @@ def ambil_data():
     for c in ("open", "high", "low", "close"):
         df[c] = df[c].astype(float)
     return df.sort_values("datetime").reset_index(drop=True)
+
+def ambil_d1():
+    """Candle harian (zona waktu UTC = hari server broker). Gagal -> None, plan tetap jalan."""
+    if os.getenv("KIRIM_TES") == "1":
+        return None
+    try:
+        r = requests.get("https://api.twelvedata.com/time_series", params={
+            "symbol": SIMBOL, "interval": "1day", "outputsize": ATR_D1_PERIODE + 6,
+            "timezone": "UTC", "apikey": os.environ["TWELVEDATA_API_KEY"].strip()}, timeout=30)
+        j = r.json()
+        if j.get("status") != "ok":
+            print("D1 gagal:", j.get("code"))
+            return None
+        d = pd.DataFrame(j["values"])
+        d["datetime"] = pd.to_datetime(d["datetime"])
+        for c in ("open", "high", "low", "close"):
+            d[c] = d[c].astype(float)
+        return d.sort_values("datetime").reset_index(drop=True)
+    except Exception as e:
+        print("D1 gagal:", type(e).__name__)
+        return None
+
+def hitung_atr_d1(d1, df):
+    """ATR D1 (SMA TR 14, candle hari ini tidak dihitung) + gerak hari ini dari data M15."""
+    awal = df["datetime"].iloc[-1].normalize() + pd.Timedelta(hours=JAM_AWAL_HARI)
+    if df["datetime"].iloc[-1] < awal:
+        awal -= pd.Timedelta(days=1)
+    hari_ini = df[df["datetime"] >= awal]
+    gerak = (hari_ini["high"].max() - hari_ini["low"].min()) if len(hari_ini) else 0.0
+    if d1 is None or len(d1) < ATR_D1_PERIODE + 2:
+        return None, gerak
+    tgl_hari_ini = (awal - pd.Timedelta(hours=JAM_AWAL_HARI)).normalize()
+    d = d1[d1["datetime"].dt.normalize() < tgl_hari_ini]
+    c = d["close"]
+    tr = pd.concat([d["high"] - d["low"], (d["high"] - c.shift()).abs(),
+                    (d["low"] - c.shift()).abs()], axis=1).max(axis=1)
+    atr_d1 = tr.iloc[-ATR_D1_PERIODE:].mean()
+    return atr_d1, gerak
 
 def data_contoh():
     rng = np.random.default_rng(3)
@@ -78,10 +123,15 @@ def hitung_plan(df):
     else:
         arah, kekuatan = "BUY", "BULLISH lemah"
 
-    akhir = df.iloc[-LOOKBACK_SWING:]
+    akhir = df.iloc[-LOOKBACK_SWING:].reset_index(drop=True)
+    zona_leg, retrace_lewat = leg_terakhir(akhir, arah, harga, atr)
+
     if arah == "SELL":
-        atas = max(akhir["high"].max(), harga + 0.25 * atr)
-        bawah = atas - ZONA_ATR * atr
+        if zona_leg:
+            bawah, atas = zona_leg
+        else:
+            atas = max(akhir["high"].max(), harga + 0.25 * atr)
+            bawah = atas - ZONA_ATR * atr
         sl = atas + SL_ATR * atr
         entry = (atas + bawah) / 2
         risk = sl - entry
@@ -90,8 +140,11 @@ def hitung_plan(df):
         tps = [v + geser for v in tps]
         batal = f"M15 close di atas {atas:,.2f}"
     else:
-        bawah = min(akhir["low"].min(), harga - 0.25 * atr)
-        atas = bawah + ZONA_ATR * atr
+        if zona_leg:
+            bawah, atas = zona_leg
+        else:
+            bawah = min(akhir["low"].min(), harga - 0.25 * atr)
+            atas = bawah + ZONA_ATR * atr
         sl = bawah - SL_ATR * atr
         entry = (atas + bawah) / 2
         risk = entry - sl
@@ -102,8 +155,53 @@ def hitung_plan(df):
 
     return dict(arah=arah, kekuatan=kekuatan, harga=harga, atr=atr,
                 ema50=e50, ema200=e200, zona=(bawah, atas), entry=entry,
-                sl=sl, tps=tps, risk=risk, batal=batal,
+                sl=sl, tps=tps, risk=risk, batal=batal, dari_leg=bool(zona_leg),
+                retrace_lewat=retrace_lewat,
                 ema50_seri=ema50, waktu=df["datetime"].iloc[-1])
+
+def leg_terakhir(akhir, arah, harga, atr):
+    """Aturan 1: zona entry = retrace 30-60% dari leg impuls terakhir (dalam LOOKBACK_SWING bar).
+    BUY: leg dari low terendah ke high tertinggi sesudahnya. SELL: kebalikannya.
+    Hasil: ((bawah, atas) atau None jika leg terlalu kecil, retrace_lewat_60%)."""
+    r1, r2 = RETRACE
+    if arah == "BUY":
+        i0 = int(akhir["low"].idxmin())
+        lo = akhir["low"].iloc[i0]; hi = akhir["high"].iloc[i0:].max()
+        leg = hi - lo
+        if leg < atr:                       # leg terlalu kecil -> pakai cara lama
+            return None, False
+        atas, bawah = hi - r1 * leg, hi - r2 * leg
+        if atas - bawah < ZONA_ATR * atr:
+            bawah = atas - ZONA_ATR * atr
+        lewat = harga < bawah               # retrace sudah > 60%: tren diragukan
+        return (bawah, min(atas, harga)) if not lewat else (bawah, atas), lewat
+    else:
+        i0 = int(akhir["high"].idxmax())
+        hi = akhir["high"].iloc[i0]; lo = akhir["low"].iloc[i0:].min()
+        leg = hi - lo
+        if leg < atr:
+            return None, False
+        bawah, atas = lo + r1 * leg, lo + r2 * leg
+        if atas - bawah < ZONA_ATR * atr:
+            atas = bawah + ZONA_ATR * atr
+        lewat = harga > atas
+        return (max(bawah, harga), atas) if not lewat else (bawah, atas), lewat
+
+def cek_filter(p, atr_d1, gerak):
+    """Aturan 2: alasan-alasan TIDAK ADA SETUP (list kosong = plan boleh dikirim)."""
+    alasan = []
+    if atr_d1:
+        terpakai = gerak / atr_d1
+        if terpakai >= BATAS_ATR_TERPAKAI:
+            alasan.append(f"Gerak hari ini sudah {terpakai*100:.0f}% ATR D1 ({gerak*10:,.0f} pip) — jangan kejar")
+        b, a = p["zona"]
+        jarak = (p["harga"] - a) if p["arah"] == "BUY" else (b - p["harga"])
+        if jarak > BATAS_JARAK_D1 * atr_d1:
+            alasan.append(f"Area entry terlalu jauh: {jarak*10:,.0f} pip dari harga "
+                          f"(batas {BATAS_JARAK_D1*atr_d1*10:,.0f} pip = {BATAS_JARAK_D1*100:.0f}% ATR D1)")
+    if p["retrace_lewat"]:
+        alasan.append(f"Harga sudah retrace lebih dari {RETRACE[1]*100:.0f}% gelombang terakhir — arah diragukan")
+    return alasan
 
 # ---------------------------------------------------------------- gambar
 def gambar(df, p, path):
@@ -171,7 +269,23 @@ def gambar(df, p, path):
     plt.savefig(path, facecolor=fig.get_facecolor()); plt.close(fig)
 
 # ---------------------------------------------------------------- teks & kirim
-def teks_plan(p):
+def baris_atr_d1(atr_d1, gerak):
+    if not atr_d1:
+        return "ATR D1: tidak tersedia (filter jarak/ATR dilewati)\n"
+    return f"ATR D1: {atr_d1:,.2f} ({atr_d1*10:,.0f} pip) | terpakai hari ini: {gerak/atr_d1*100:.0f}%\n"
+
+def teks_tanpa_setup(p, alasan, atr_d1, gerak):
+    sesi = f"⏰ {LABEL}\n" if LABEL else ""
+    b, a = p["zona"]
+    return (f"⏸ <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
+            f"Harga terakhir: {p['harga']:,.2f} | Bias: {p['kekuatan']}\n\n"
+            f"<b>TIDAK ADA SETUP — jangan kejar</b>\n" +
+            "".join(f"• {x}\n" for x in alasan) +
+            f"\n(Area {p['arah']} kalau dihitung: {b:,.2f} – {a:,.2f}, tidak disarankan)\n" +
+            baris_atr_d1(atr_d1, gerak) +
+            f"<i>Tunggu plan berikutnya / kotak pagi besok.</i>")
+
+def teks_plan(p, atr_d1=None, gerak=0.0):
     b, a = p["zona"]
     tp = "\n".join(f"TP{i+1}: {v:,.2f}" for i, v in enumerate(p["tps"]))
     sesi = f"⏰ {LABEL}\n" if LABEL else ""
@@ -182,6 +296,8 @@ def teks_plan(p):
             f"SL: {p['sl']:,.2f}\n{tp}\n"
             f"R:R ≈ " + " / ".join(f"1:{abs(v - p['entry']) / p['risk']:.1f}" for v in p["tps"]) + "\n\n"
             f"❌ Batal jika {p['batal']}\n"
+            f"Area: retrace {RETRACE[0]*100:.0f}–{RETRACE[1]*100:.0f}% gelombang terakhir\n" * p["dari_leg"] +
+            baris_atr_d1(atr_d1, gerak) +
             f"ATR M15: {p['atr']:,.2f} | EMA50: {p['ema50']:,.2f} | EMA200: {p['ema200']:,.2f}\n"
             f"<i>Skenario teknikal, bukan kepastian. Cek kalender berita sebelum entry.</i>")
 
@@ -197,12 +313,33 @@ def kirim(path, caption):
     print("Status Telegram:", r.status_code)   # tanpa isi balasan (log repo publik)
     r.raise_for_status()
 
+def kirim_teks(teks):
+    raw = os.environ.get("TELEGRAM_TOKEN", "")
+    m = re.search(r"\d+:[A-Za-z0-9_-]+", raw)
+    token = m.group(0) if m else raw.strip()
+    r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                      data={"chat_id": os.environ["TELEGRAM_CHAT_ID"].strip(),
+                            "text": teks, "parse_mode": "HTML"}, timeout=30)
+    print("Status Telegram:", r.status_code)
+    r.raise_for_status()
+
 def main():
     df = ambil_data()
     p = hitung_plan(df)
+    atr_d1, gerak = hitung_atr_d1(ambil_d1(), df)
+    alasan = cek_filter(p, atr_d1, gerak)
+    if alasan:                                   # Aturan 2: tidak kirim gambar plan
+        teks = teks_tanpa_setup(p, alasan, atr_d1, gerak)
+        print(teks)
+        if os.getenv("KIRIM_TES") == "1":
+            print("[tes] tidak dikirim")
+            return
+        kirim_teks(teks)
+        print("Terkirim ke Telegram (tanpa setup)")
+        return
     path = "trading_plan.png"
     gambar(df, p, path)
-    caption = teks_plan(p)
+    caption = teks_plan(p, atr_d1, gerak)
     print(caption)
     if os.getenv("KIRIM_TES") == "1":
         print(f"[tes] gambar disimpan di {path}, tidak dikirim")
