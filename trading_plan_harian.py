@@ -10,10 +10,11 @@ Secret / env yang dibutuhkan:
 Opsional:
   KIRIM_TES=1         -> pakai data contoh (tanpa internet), hanya simpan gambar
 """
-import os, re
+import os, re, sys
 import numpy as np
 import pandas as pd
 import requests
+import catatan_plan as C
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -324,28 +325,46 @@ def kirim_teks(teks):
     r.raise_for_status()
 
 def main():
+    tes = os.getenv("KIRIM_TES") == "1"
     df = ambil_data()
+    # 1) nilai hasil plan-plan sebelumnya dari candle M15 terbaru
+    C.evaluasi(df)
+    C.simpan()
+
+    # 2) mode ringkasan mingguan (dipanggil workflow ringkasan_plan.yml)
+    if "--ringkasan" in sys.argv:
+        teks = C.ringkasan(7, sekarang=df["datetime"].iloc[-1])
+        print(teks)
+        if not tes:
+            kirim_teks(teks)
+        return
+
+    # 3) plan baru
     p = hitung_plan(df)
     atr_d1, gerak = hitung_atr_d1(ambil_d1(), df)
     alasan = cek_filter(p, atr_d1, gerak)
     if alasan:                                   # Aturan 2: tidak kirim gambar plan
         teks = teks_tanpa_setup(p, alasan, atr_d1, gerak)
         print(teks)
-        if os.getenv("KIRIM_TES") == "1":
+        if tes:
             print("[tes] tidak dikirim")
-            return
-        kirim_teks(teks)
-        print("Terkirim ke Telegram (tanpa setup)")
+        else:
+            kirim_teks(teks)
+            print("Terkirim ke Telegram (tanpa setup)")
+        C.catat(p, "SKIP", LABEL, "; ".join(alasan))
+        C.simpan()
         return
     path = "trading_plan.png"
     gambar(df, p, path)
     caption = teks_plan(p, atr_d1, gerak)
     print(caption)
-    if os.getenv("KIRIM_TES") == "1":
+    if tes:
         print(f"[tes] gambar disimpan di {path}, tidak dikirim")
-        return
-    kirim(path, caption)
-    print("Terkirim ke Telegram")
+    else:
+        kirim(path, caption)
+        print("Terkirim ke Telegram")
+    C.catat(p, "MENUNGGU", LABEL)
+    C.simpan()
 
 if __name__ == "__main__":
     main()

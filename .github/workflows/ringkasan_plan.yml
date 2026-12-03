@@ -1,0 +1,42 @@
+name: Ringkasan Mingguan Trading Plan
+
+on:
+  workflow_dispatch:          # tombol "Run workflow" manual
+  schedule:
+    - cron: "13 1 * * 6"      # Sabtu 01:13 UTC = 09:13 WITA (telat beberapa menit tidak masalah)
+
+concurrency:
+  group: trading-plan         # sama dengan trading_plan.yml supaya tidak bentrok menyimpan catatan
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  ringkasan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas numpy matplotlib
+      - name: Nilai plan terakhir dan kirim ringkasan
+        run: python trading_plan_harian.py --ringkasan
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Simpan catatan plan ke repo
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add catatan/plan_log.csv 2>/dev/null || exit 0
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Catatan plan $(date -u +%Y-%m-%d_%H%M)"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          exit 1
