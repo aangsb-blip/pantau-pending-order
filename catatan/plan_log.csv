@@ -8,3 +8,4 @@ id,waktu,sesi,arah,kekuatan,harga,bawah,atas,sl,tp1,tp2,tp3,status,waktu_isi,has
 2026-12-04 20:45|SELL|SKIP,2026-12-04 20:45,Sesi Malam · impulsif 21:00–21:30,SELL,BEARISH kuat,3651.32,3651.32,3652.64,3658.36,3634.91,3628.53,3618.96,SKIP,,,0,,,,"Gerak hari ini sudah 133% ATR D1 (1,218 pip) — jangan kejar"
 2026-12-04 21:45|BUY|SKIP,2026-12-04 21:45,Sesi Malam · impulsif 22:00–22:30,BUY,BULLISH lemah,3705.08,3663.74,3688.12,3651.38,3712.77,3737.32,3774.15,SKIP,,,0,,,,"Gerak hari ini sudah 133% ATR D1 (1,218 pip) — jangan kejar"
 2026-12-04 23:15|BUY|SKIP,2026-12-04 23:15,Sesi Malam · impulsif 23:30,BUY,BULLISH lemah,3722.49,3672.62,3703.65,3655.31,3737.37,3770.19,3819.42,SKIP,,,0,,,,"Gerak hari ini sudah 133% ATR D1 (1,218 pip) — jangan kejar"
+2026-12-07 08:00|BUY|MENUNGGU,2026-12-07 08:00,Sesi Pagi · impulsif 08:15–08:30,BUY,BULLISH kuat,3818.29,3797.45,3808.00,3791.94,3818.90,3829.68,3845.86,MENUNGGU,,,0,,,,
