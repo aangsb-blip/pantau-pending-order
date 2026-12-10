@@ -39,3 +39,4 @@ id,waktu,sesi,arah,kekuatan,harga,bawah,atas,sl,tp1,tp2,tp3,status,waktu_isi,has
 2026-12-10 08:45|BUY|SKIP,2026-12-10 08:45,Sesi Pagi · impulsif 09:00–09:20,BUY,BULLISH kuat,3814.11,3817.94,3823.37,3807.08,3852.46,3866.04,3886.41,SKIP,,,0,,,,Harga sudah retrace lebih dari 60% gelombang terakhir — arah diragukan
 2026-12-10 09:45|SELL|SKIP,2026-12-10 09:45,Sesi Pagi · impulsif 10:00–10:30,SELL,BEARISH lemah,3760.46,3781.16,3807.31,3821.95,3752.67,3724.96,3683.39,SKIP,,,0,,,,Gerak hari ini sudah 103% ATR D1 (751 pip) — jangan kejar
 2026-12-10 14:45|SELL|SKIP,2026-12-10 14:45,Sesi Siang · impulsif 15:00–15:30,SELL,BEARISH lemah,3780.35,3780.35,3789.69,3799.25,3763.67,3749.44,3728.09,SKIP,,,0,,,,Gerak hari ini sudah 103% ATR D1 (752 pip) — jangan kejar
+2026-12-10 16:15|SELL|SKIP,2026-12-10 16:15,Sesi Siang · impulsif 16:30,SELL,BEARISH lemah,3764.13,3770.06,3784.05,3793.42,3752.51,3736.14,3711.60,SKIP,,,0,,,,Gerak hari ini sudah 103% ATR D1 (752 pip) — jangan kejar
