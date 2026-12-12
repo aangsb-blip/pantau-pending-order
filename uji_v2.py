@@ -2,9 +2,9 @@
 uji_v2.py - Uji sekarang: seandainya aturan v2 sudah dipakai sejak plan pertama, hasilnya bagaimana?
 
 Plan-plan lama di catatan/plan_log.csv dinilai ulang dari candle M15 Twelve Data:
-  A. Aturan lama : terisi di tepi area (seperti yang sudah tercatat)
-  B. v2 entry    : limit di tengah area
-  C. v2 + tahan pagi (buang plan 08:00-09:29 WITA)
+  A. Semua plan (entry tepi area)
+  B. Entry tengah area (sudah diuji 12 Des: lebih buruk, tidak dipakai; tetap ditampilkan pembanding)
+  C. A + tahan pagi (buang plan 08:00-09:29 WITA)
   D. C + hanya FastBull SEARAH
 Hasil dalam R (kelipatan risiko), anggap keluar penuh di TP1: kena SL = -1R, kena TP1 = +R TP1.
 Catatan asli tidak diubah. Hasil dikirim ke Telegram (atau dicetak dengan --cetak).
@@ -86,14 +86,14 @@ def main():
             and datetime.strptime(r["waktu"], C.FMT) >= df["datetime"].iloc[0]]
     a = nilai_ulang(asli, df, False)
     b = nilai_ulang(asli, df, True)
-    c = [x for x in b if not pagi(x)]
+    c = [x for x in a if not pagi(x)]
     d = [x for x in c if x.get("fastbull") == "SEARAH"]
     teks = (f"🧪 <b>UJI ATURAN V2 TRADING PLAN</b>\n"
             f"Plan lama {asli[0]['waktu'][:10]} s/d {asli[-1]['waktu'][:10]} dinilai ulang dari candle M15\n"
             f"Anggap keluar penuh di TP1. SL = −1 R.\n\n" +
-            baris("A. Aturan lama (entry tepi area)", a) + "\n" +
+            baris("A. Semua plan (entry tepi area)", a) + "\n" +
             baris("B. Entry tengah area", b) + "\n" +
-            baris("C. B + tahan plan pagi 08:00–09:29", c) + "\n" +
+            baris("C. A + tahan plan pagi 08:00–09:29", c) + "\n" +
             baris("D. C + hanya FastBull SEARAH", d) + "\n" +
             "<i>Sampel masih kecil; ringkasan mingguan & bulanan akan terus membandingkan.</i>")
     print(teks)

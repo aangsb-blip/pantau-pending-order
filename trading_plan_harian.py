@@ -12,7 +12,8 @@ Opsional:
                          (FastBull tetap diambil sungguhan untuk menguji koneksinya)
 
 Perubahan 14 Des 2026 (diuji ulang Januari 2027 lewat ringkasan mingguan):
-  - Entry = tengah area (limit). R:R di pesan = R:R sungguhan.
+  - Entry = tepi area terdekat (limit), R:R di pesan dihitung dari situ (= R:R sungguhan).
+    (Entry tengah area sudah diuji 12 Des dan lebih buruk: -12,1 R vs -8,4 R, jadi tidak dipakai.)
   - Plan pagi 08:00-09:29 WITA ditahan (jam sapuan rentang Asia). Tetap dicatat sebagai BAYANGAN.
   - Label FastBull (uji): SEARAH / BERLAWANAN dengan sinyal kontrarian posisi ritel. Tidak memblokir.
 """
@@ -167,7 +168,8 @@ def hitung_plan(df):
 
     return dict(arah=arah, kekuatan=kekuatan, harga=harga, atr=atr,
                 ema50=e50, ema200=e200, zona=(bawah, atas), entry=entry,
-                sl=sl, tps=tps, risk=risk, batal=batal, dari_leg=bool(zona_leg),
+                sl=sl, tps=tps, risk=risk, batal=batal,
+                isi=atas if arah == "BUY" else bawah, dari_leg=bool(zona_leg),
                 retrace_lewat=retrace_lewat,
                 ema50_seri=ema50, waktu=df["datetime"].iloc[-1])
 
@@ -254,8 +256,9 @@ def gambar(df, p, path):
         ax.hlines(v, x0, n + ext, colors=c, lw=1.3)
         ax.text(n + ext + 0.5, y, " " + teks, va="center", fontsize=8.5, color="white",
                 bbox=dict(boxstyle="square,pad=.25", fc=c, ec=c), clip_on=False)
-    ax.hlines(p["entry"], x0, x1, colors="#1a4fa0", lw=1.0, linestyles="--")
-    ax.text(x1 - 0.5, p["entry"], f"Entry {p['entry']:,.2f}", ha="right", va="bottom",
+    ax.text(x1 - 0.5, (atas + bawah) / 2, "Area Entry", ha="right", va="center",
+            fontsize=8.5, color="#1a4fa0")
+    ax.text(x1 - 0.5, p["isi"], f"Entry {p['isi']:,.2f}", ha="right", va="bottom" if p["arah"] == "BUY" else "top",
             fontsize=8.5, color="#1a4fa0")
 
     # panah zigzag skenario
@@ -321,9 +324,9 @@ def teks_plan(p, atr_d1=None, gerak=0.0, fb=None):
             f"Harga terakhir: {p['harga']:,.2f}\n"
             f"Prediksi: <b>{p['kekuatan']}</b>\n\n"
             f"<b>{p['arah']} AREA: {b:,.2f} – {a:,.2f}</b>\n"
-            f"Entry (limit, tengah area): <b>{p['entry']:,.2f}</b>\n"
+            f"Entry (limit, tepi area): <b>{p['isi']:,.2f}</b>\n"
             f"SL: {p['sl']:,.2f}\n{tp}\n"
-            f"R:R ≈ " + " / ".join(f"1:{abs(v - p['entry']) / p['risk']:.1f}" for v in p["tps"]) + "\n\n"
+            f"R:R ≈ " + " / ".join(f"1:{abs(v - p['isi']) / abs(p['isi'] - p['sl']):.1f}" for v in p["tps"]) + "\n\n"
             f"❌ Batal jika {p['batal']}\n"
             f"Area: retrace {RETRACE[0]*100:.0f}–{RETRACE[1]*100:.0f}% gelombang terakhir\n" * p["dari_leg"] +
             baris_atr_d1(atr_d1, gerak) +

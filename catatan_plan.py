@@ -8,9 +8,8 @@ Tidak ada "belajar otomatis": aturan plan hanya diubah manual setelah membaca ca
 
 File catatan: catatan/plan_log.csv (disimpan ke repo oleh workflow).
 Aturan penilaian (konservatif):
-  - Versi v2 (mulai 14 Des 2026): terisi jika candle SESUDAH candle plan menyentuh ENTRY = tengah area
-    (limit di tengah area, sehingga R:R sama dengan yang tertulis di plan).
-  - Baris lama (tanpa kolom entry): terisi di tepi area (BUY: low <= atas, SELL: high >= bawah).
+  - Terisi jika candle SESUDAH candle plan menyentuh kolom entry (v2: tepi area terdekat, sama dengan
+    aturan lama). Baris tanpa kolom entry: tepi area (BUY: low <= atas, SELL: high >= bawah).
   - jenis=BAYANGAN: plan pagi yang ditahan (tidak dikirim), tetap dinilai untuk menguji aturan tunda pagi.
   - Pada candle yang sama, SL dianggap kena lebih dulu daripada TP.
   - Tidak terisi dalam BATAS_ISI_JAM  -> TIDAK_TERISI.
@@ -73,7 +72,7 @@ def catat(p, status, sesi="", catatan="", jenis="PLAN", fb=None, fb_label=""):
                      harga=_f(p["harga"]), bawah=_f(b), atas=_f(a), sl=_f(p["sl"]),
                      tp1=_f(p["tps"][0]), tp2=_f(p["tps"][1]), tp3=_f(p["tps"][2]),
                      status=status, hasil="", tp_maks="0", catatan=catatan,
-                     entry=_f(p["entry"]), versi="v2", jenis=jenis, fastbull=fb_label,
+                     entry=_f(p.get("isi", p["entry"])), versi="v2", jenis=jenis, fastbull=fb_label,
                      fb_buy=f"{fb['buy']*100:.0f}" if fb else ""))
 
 
@@ -96,7 +95,7 @@ def evaluasi(df):
         tps = [float(r["tp1"]), float(r["tp2"]), float(r["tp3"])]
         bars = df[df["datetime"] > t0]
         t_isi = datetime.strptime(r["waktu_isi"], FMT) if r.get("waktu_isi") else None
-        if r.get("entry"):                      # v2: limit di tengah area
+        if r.get("entry"):                      # v2: limit di kolom entry (tepi area)
             isi = float(r["entry"])
         else:                                   # baris lama: tepi area
             isi = atas if beli else bawah
@@ -191,13 +190,6 @@ def ringkasan(hari=7, sekarang=None):
         xs = [x for x in xs if x["status"] == "SELESAI" and x.get("waktu_isi")]
         return pct(sum(int(x["tp_maks"] or 0) >= 1 for x in xs), len(xs))
 
-    # uji aturan baru (dicek ulang Januari)
-    lama = [x for x in selesai if not x.get("entry")]
-    baru = [x for x in selesai if x.get("entry")]
-    if lama and baru:
-        baris.append("\n<b>Entry</b> (TP1 tercapai / selesai):")
-        baris.append(f"• Tepi area (lama): {tp1(lama)}")
-        baris.append(f"• Tengah area (v2): {tp1(baru)}")
     fb = [x for x in selesai if x.get("fastbull")]
     if fb:
         baris.append("\n<b>FastBull (uji)</b> (TP1 tercapai / selesai):")
