@@ -1,0 +1,25 @@
+name: Uji Aturan Pagi (rentang awal)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [aturan-v2-fastbull]
+    paths: [uji_pagi.py, .github/workflows/uji_pagi.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  uji:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas numpy
+      - name: Backtest aturan pagi
+        run: python uji_pagi.py
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
