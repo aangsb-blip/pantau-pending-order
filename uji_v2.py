@@ -82,7 +82,7 @@ def pagi(x):
 def main():
     df = ambil_m15()
     C.PATH = "/tmp/uji_v2.csv"
-    asli = [r for r in C_asli() if r["status"] != "SKIP" and r.get("jenis") != "BAYANGAN"
+    asli = [r for r in C_asli() if r["status"] != "SKIP" and r.get("jenis") not in ("BAYANGAN", "PAGI")
             and datetime.strptime(r["waktu"], C.FMT) >= df["datetime"].iloc[0]]
     a = nilai_ulang(asli, df, False)
     b = nilai_ulang(asli, df, True)

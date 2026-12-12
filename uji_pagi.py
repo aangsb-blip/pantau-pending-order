@@ -127,6 +127,20 @@ def main():
     for k in ["rentang", "entry", "sl", "tp", "arah"]:
         print(t.groupby(k).total_R.mean().round(1).to_dict())
     t.to_csv("hasil_uji_pagi.csv", index=False)
+    # cek: pagi.py (yang dipakai live) memberi hasil sama dengan baris 'stop tengah 1.0 balik'
+    import pagi
+    rs, tp, nn = [], 0, 0
+    for h in hari:
+        tg = h.datetime.iloc[0].date()
+        rg = pagi.rentang(df, tg)
+        if not rg:
+            continue
+        s = pagi.simulasi(df, tg, *rg)
+        if s["status"] == "SELESAI":
+            rs.append(s["r"]); tp += s["hasil"] == "TP"
+    print(f"\n=== pagi.py (aturan live) === trade {len(rs)} | TP {tp} | total {sum(rs):+.1f} R")
+    for i in range(0, len(rs), max(1, len(rs) // 4 + 1)):
+        print(f"  blok {i // (len(rs) // 4 + 1) + 1}: {sum(rs[i:i + len(rs) // 4 + 1]):+.1f} R")
 
 
 if __name__ == "__main__":

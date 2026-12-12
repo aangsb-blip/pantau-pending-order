@@ -27,7 +27,7 @@ FMT = "%Y-%m-%d %H:%M"
 KOLOM = ["id", "waktu", "sesi", "arah", "kekuatan", "harga", "bawah", "atas", "sl",
          "tp1", "tp2", "tp3", "status", "waktu_isi", "hasil", "tp_maks",
          "mfe_pip", "mae_pip", "waktu_selesai", "catatan",
-         "entry", "versi", "jenis", "fastbull", "fb_buy"]
+         "entry", "versi", "jenis", "fastbull", "fb_buy", "r"]
 
 _rows = None
 
@@ -76,6 +76,40 @@ def catat(p, status, sesi="", catatan="", jenis="PLAN", fb=None, fb_label=""):
                      fb_buy=f"{fb['buy']*100:.0f}" if fb else ""))
 
 
+def catat_pagi(tanggal, hi, lo, fb=None, sesi="Plan Pagi Khusus"):
+    """Satu baris per hari untuk aturan pagi (jenis=PAGI). Arah ditentukan saat terisi."""
+    rows = muat()
+    waktu = f"{tanggal:%Y-%m-%d} 09:00"
+    rid = f"{waktu}|PAGI"
+    if any(r["id"] == rid for r in rows):
+        return
+    rows.append(dict(id=rid, waktu=waktu, sesi=sesi, arah="OCO", kekuatan="", harga="",
+                     bawah=_f(lo), atas=_f(hi), sl="", tp1=_f((hi + lo) / 2), tp2="", tp3="",
+                     status="MENUNGGU", hasil="", tp_maks="0", versi="pagi1", jenis="PAGI",
+                     fastbull=(fb or {}).get("arah", ""), fb_buy=f"{fb['buy']*100:.0f}" if fb else ""))
+
+
+def _evaluasi_pagi(r, df):
+    import pagi
+    tanggal = datetime.strptime(r["waktu"], FMT).date()
+    s = pagi.simulasi(df, tanggal, float(r["atas"]), float(r["bawah"]))
+    if s["status"] in ("MENUNGGU",):
+        return
+    if s["status"] in ("TIDAK_TERISI", "DUA_SISI"):
+        r.update(status="SELESAI", hasil=s["status"], waktu_selesai=s["waktu_selesai"].strftime(FMT))
+        return
+    fb = r.get("fastbull") or ""
+    if fb in ("BUY", "SELL"):                    # simpan arah FastBull lalu ubah ke SEARAH/BERLAWANAN
+        r["catatan"] = f"FastBull condong {fb}"
+        r["fastbull"] = "SEARAH" if fb == s["arah"] else "BERLAWANAN"
+    r.update(arah=s["arah"], waktu_isi=s["waktu_isi"].strftime(FMT), sl=_f(s["sl"]),
+             entry=_f(s["isi"]), status="AKTIF")
+    if s["status"] == "SELESAI":
+        r.update(status="SELESAI", hasil=s["hasil"], r=f"{s['r']:.2f}",
+                 tp_maks="1" if s["hasil"] == "TP" else "0",
+                 waktu_selesai=s["waktu_selesai"].strftime(FMT))
+
+
 def evaluasi(df):
     """Nilai semua plan MENUNGGU/AKTIF memakai candle M15 (datetime WITA, naive)."""
     rows = muat()
@@ -87,6 +121,9 @@ def evaluasi(df):
         if r["status"] not in ("MENUNGGU", "AKTIF"):
             continue
         t0 = datetime.strptime(r["waktu"], FMT)
+        if r.get("jenis") == "PAGI" and t0 >= awal_data:
+            _evaluasi_pagi(r, df)
+            continue
         if t0 < awal_data:
             r.update(status="SELESAI", hasil="DATA_HILANG", waktu_selesai=akhir_data.strftime(FMT))
             continue
@@ -148,7 +185,8 @@ def ringkasan(hari=7, sekarang=None):
     batas = sekarang - timedelta(days=hari)
     r = [x for x in rows if datetime.strptime(x["waktu"], FMT) >= batas]
     bayangan = [x for x in r if x.get("jenis") == "BAYANGAN"]
-    plan = [x for x in r if x["status"] != "SKIP" and x.get("jenis") != "BAYANGAN"]
+    khusus_pagi = [x for x in r if x.get("jenis") == "PAGI"]
+    plan = [x for x in r if x["status"] != "SKIP" and x.get("jenis") not in ("BAYANGAN", "PAGI")]
     skip = [x for x in r if x["status"] == "SKIP"]
     if not r:
         return f"📒 <b>RINGKASAN TRADING PLAN</b> ({hari} hari)\nBelum ada catatan."
@@ -195,6 +233,13 @@ def ringkasan(hari=7, sekarang=None):
         baris.append("\n<b>FastBull (uji)</b> (TP1 tercapai / selesai):")
         for lb in ("SEARAH", "BERLAWANAN"):
             baris.append(f"• {lb}: {tp1([x for x in fb if x['fastbull'] == lb])}")
+    if khusus_pagi:
+        sel = [x for x in khusus_pagi if x["status"] == "SELESAI" and x.get("waktu_isi")]
+        rs = [float(x["r"] or 0) for x in sel]
+        baris.append(f"\n<b>Plan pagi khusus</b> (lawan sapuan rentang 08:00–09:00): {len(khusus_pagi)} hari")
+        if sel:
+            baris.append(f"• Kena TP: {pct(sum(x['hasil'] == 'TP' for x in sel), len(sel))} | total {sum(rs):+.1f} R")
+        baris.append(f"• Tidak terisi / dua sisi: {sum(x['hasil'] in ('TIDAK_TERISI', 'DUA_SISI') for x in khusus_pagi)}")
     if bayangan:
         tdk_b = sum(x["hasil"] == "TIDAK_TERISI" for x in bayangan)
         baris.append(f"\n<b>Plan pagi yang ditahan</b> (bayangan, tidak dikirim): {len(bayangan)}")

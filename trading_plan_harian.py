@@ -23,6 +23,7 @@ import pandas as pd
 import requests
 import catatan_plan as C
 import fastbull_sinyal as FB
+import pagi as PG
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import matplotlib
@@ -312,9 +313,54 @@ def teks_tahan_pagi(p, fb):
             f"Harga terakhir: {p['harga']:,.2f} | Bias: {p['kekuatan']}\n\n"
             f"<b>PLAN PAGI DITAHAN</b>\n"
             f"• Masih jam sapuan rentang Asia (08:00–09:30) — breakout pertama biasanya ±10:00\n"
-            f"• Tunggu plan 09:45\n" +
+            f"• Plan pagi khusus (lawan sapuan rentang 08:00–09:00) dikirim ±09:00\n" +
             FB.baris_teks(fb, p["arah"]) +
             f"<i>Plan ini tetap dicatat diam-diam untuk diuji (bayangan).</i>")
+
+def teks_pagi(tanggal, L, s, fb):
+    pip = lambda x: f"{x * 10:,.0f} pip"
+    t = (f"🌅 <b>PLAN PAGI KHUSUS XAUUSD</b> — {tanggal:%a, %d %b %Y}\n"
+         f"Rentang 08:00–09:00: <b>{L['lo']:,.2f} – {L['hi']:,.2f}</b> ({pip(L['hi'] - L['lo'])})\n\n"
+         f"Ide: sisi rentang yang disentuh pertama biasanya hanya sapuan, lalu harga kembali ke tengah.\n\n"
+         f"🔴 <b>SELL LIMIT {L['hi']:,.2f}</b>\n   SL {L['sl_sell']:,.2f} | TP {L['tengah']:,.2f}\n"
+         f"🟢 <b>BUY LIMIT {L['lo']:,.2f}</b>\n   SL {L['sl_buy']:,.2f} | TP {L['tengah']:,.2f}\n\n"
+         f"• Pasang keduanya. Yang tersentuh duluan dipakai, <b>hapus yang satunya</b>.\n"
+         f"• Hapus semua kalau belum tersentuh sampai 11:00 WITA.\n"
+         f"• SL & TP sama-sama {pip(L['setengah'])} (R:R 1:1). Sesuaikan lot dengan jarak SL ini.\n")
+    if s["status"] in ("AKTIF", "SELESAI"):
+        t += (f"\n⚠️ Sudah tersentuh {s['waktu_isi']:%H:%M}: <b>{s['arah']}</b> di {s['isi']:,.2f}"
+              + (f" — sudah selesai: {s['hasil']}" if s["status"] == "SELESAI" else " — masih berjalan") + "\n")
+    elif s["status"] == "DUA_SISI":
+        t += "\n⚠️ Satu candle sudah menyapu dua sisi — hari ini dilewati.\n"
+    elif s["status"] == "TIDAK_TERISI":
+        t += "\n⚠️ Sudah lewat 11:00 tanpa tersentuh — hari ini dilewati.\n"
+    if fb:
+        t += f"FastBull (uji): ritel BUY {fb['buy']*100:.0f}% (median {fb['median']*100:.0f}%) → condong {fb['arah']}\n"
+    return t + ("<i>Uji 37 hari (Okt–Des 2026): 65% kena TP, +10 R. "
+                "Satu candle menyentuh SL & TP dihitung SL.</i>")
+
+def plan_pagi(df, tes):
+    """Mode --pagi (dijalankan ±09:00 WITA)."""
+    tgl_env = os.getenv("PAGI_TANGGAL")
+    tanggal = (datetime.strptime(tgl_env, "%Y-%m-%d").date() if tgl_env
+               else df["datetime"].iloc[-1].date())
+    rg = PG.rentang(df, tanggal)
+    if not rg:
+        print(f"Rentang 08:00–09:00 {tanggal} belum lengkap, tidak ada plan pagi.")
+        return
+    L = PG.level(*rg)
+    s = PG.simulasi(df, tanggal, rg[0], rg[1])
+    fb = FB.sinyal()
+    teks = teks_pagi(tanggal, L, s, fb)
+    print(teks)
+    if tes:
+        print("[tes] tidak dikirim")
+    else:
+        kirim_teks(teks)
+        print("Terkirim ke Telegram (plan pagi khusus)")
+    C.catat_pagi(tanggal, rg[0], rg[1], fb)
+    C.evaluasi(df)
+    C.simpan()
 
 def teks_plan(p, atr_d1=None, gerak=0.0, fb=None):
     b, a = p["zona"]
@@ -357,7 +403,7 @@ def kirim_teks(teks):
     r.raise_for_status()
 
 def main():
-    tes = os.getenv("KIRIM_TES") == "1"
+    tes = os.getenv("KIRIM_TES") == "1" or os.getenv("TANPA_KIRIM") == "1"
     if tes:                                      # jangan sentuh catatan asli saat uji
         import shutil
         if os.path.exists(C.PATH):
@@ -375,6 +421,10 @@ def main():
         print(teks)
         if not tes:
             kirim_teks(teks)
+        return
+
+    if "--pagi" in sys.argv:
+        plan_pagi(df, tes)
         return
 
     # 3) plan baru
