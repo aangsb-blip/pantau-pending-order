@@ -1,0 +1,27 @@
+name: Uji Aturan V2 Trading Plan
+
+on:
+  workflow_dispatch:            # tombol "Run workflow" manual
+  push:                         # jalan sekali saat cabang uji ini di-push
+    branches: [aturan-v2-fastbull]
+    paths: [uji_v2.py, .github/workflows/uji_v2.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  uji:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas numpy matplotlib
+      - name: Nilai ulang plan lama dengan aturan v2 dan kirim hasil
+        run: python uji_v2.py
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

@@ -6,7 +6,9 @@ on:
   # Cron GitHub sengaja tidak dipakai (sering telat & bisa dobel kirim).
   workflow_dispatch:          # tombol "Run workflow" manual
   repository_dispatch:        # pemicu dari Google Apps Script
-    types: [trading_plan]
+    types: [trading_plan, plan_pagi]   # plan_pagi: plan pagi khusus (bisa dipicu Apps Script ±09:00)
+  schedule:
+    - cron: "2 1 * * 1-5"     # 01:02 UTC = 09:02 WITA Senin-Jumat: PLAN PAGI KHUSUS (telat pun tetap aman)
 
 concurrency:
   group: trading-plan
@@ -28,7 +30,7 @@ jobs:
           python-version: "3.11"
       - run: pip install requests pandas numpy matplotlib
       - name: Kirim trading plan
-        run: python trading_plan_harian.py
+        run: python trading_plan_harian.py ${{ (github.event_name == 'schedule' || github.event.action == 'plan_pagi') && '--pagi' || '' }}
         env:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

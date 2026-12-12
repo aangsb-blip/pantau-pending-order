@@ -8,6 +8,7 @@ on:
         default: "7"
   schedule:
     - cron: "13 1 * * 6"      # Sabtu 01:13 UTC = 09:13 WITA (telat beberapa menit tidak masalah)
+    - cron: "43 1 1 * *"      # tanggal 1 tiap bulan 09:43 WITA: ringkasan 1 bulan (31 hari)
 
 concurrency:
   group: trading-plan         # sama dengan trading_plan.yml supaya tidak bentrok menyimpan catatan
@@ -34,7 +35,7 @@ jobs:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          RINGKASAN_HARI: ${{ inputs.hari || '7' }}
+          RINGKASAN_HARI: ${{ github.event.schedule == '43 1 1 * *' && '31' || inputs.hari || '7' }}
       - name: Simpan catatan plan ke repo
         if: always()
         run: |

@@ -1,0 +1,31 @@
+name: Uji Aturan Pagi (rentang awal)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [aturan-v2-fastbull]
+    paths: [uji_pagi.py, pagi.py, .github/workflows/uji_pagi.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  uji:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas numpy matplotlib
+      - name: Backtest aturan pagi
+        run: python uji_pagi.py
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+      - name: Contoh pesan plan pagi (11 Des, tidak dikirim)
+        run: python trading_plan_harian.py --pagi
+        env:
+          TANPA_KIRIM: "1"
+          PAGI_TANGGAL: "2026-12-11"
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
