@@ -2,6 +2,10 @@ name: Ringkasan Mingguan Trading Plan
 
 on:
   workflow_dispatch:          # tombol "Run workflow" manual
+    inputs:
+      hari:
+        description: "Berapa hari ke belakang (7 = mingguan; Januari: isi 45 untuk uji aturan baru)"
+        default: "7"
   schedule:
     - cron: "13 1 * * 6"      # Sabtu 01:13 UTC = 09:13 WITA (telat beberapa menit tidak masalah)
 
@@ -30,6 +34,7 @@ jobs:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RINGKASAN_HARI: ${{ inputs.hari || '7' }}
       - name: Simpan catatan plan ke repo
         if: always()
         run: |

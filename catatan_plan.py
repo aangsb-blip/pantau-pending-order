@@ -8,12 +8,15 @@ Tidak ada "belajar otomatis": aturan plan hanya diubah manual setelah membaca ca
 
 File catatan: catatan/plan_log.csv (disimpan ke repo oleh workflow).
 Aturan penilaian (konservatif):
-  - Terisi jika candle SESUDAH candle plan menyentuh tepi area (BUY: low <= atas, SELL: high >= bawah).
+  - Versi v2 (mulai 14 Des 2026): terisi jika candle SESUDAH candle plan menyentuh ENTRY = tengah area
+    (limit di tengah area, sehingga R:R sama dengan yang tertulis di plan).
+  - Baris lama (tanpa kolom entry): terisi di tepi area (BUY: low <= atas, SELL: high >= bawah).
+  - jenis=BAYANGAN: plan pagi yang ditahan (tidak dikirim), tetap dinilai untuk menguji aturan tunda pagi.
   - Pada candle yang sama, SL dianggap kena lebih dulu daripada TP.
   - Tidak terisi dalam BATAS_ISI_JAM  -> TIDAK_TERISI.
   - Terisi tapi belum SL/TP3 dalam BATAS_AKTIF_JAM -> BATAS_WAKTU (tp_maks = TP tertinggi yang sempat tersentuh).
 """
-import os, csv
+import os, re, csv
 from datetime import datetime, timedelta
 import pandas as pd
 
@@ -24,7 +27,8 @@ PIP = 0.1
 FMT = "%Y-%m-%d %H:%M"
 KOLOM = ["id", "waktu", "sesi", "arah", "kekuatan", "harga", "bawah", "atas", "sl",
          "tp1", "tp2", "tp3", "status", "waktu_isi", "hasil", "tp_maks",
-         "mfe_pip", "mae_pip", "waktu_selesai", "catatan"]
+         "mfe_pip", "mae_pip", "waktu_selesai", "catatan",
+         "entry", "versi", "jenis", "fastbull", "fb_buy"]
 
 _rows = None
 
@@ -57,18 +61,20 @@ def _f(x):
     return f"{x:.2f}"
 
 
-def catat(p, status, sesi="", catatan=""):
-    """status: MENUNGGU (plan dikirim) atau SKIP (TIDAK ADA SETUP)."""
+def catat(p, status, sesi="", catatan="", jenis="PLAN", fb=None, fb_label=""):
+    """status: MENUNGGU (plan dikirim / bayangan) atau SKIP (TIDAK ADA SETUP)."""
     rows = muat()
     waktu = p["waktu"].strftime(FMT)
-    rid = f"{waktu}|{p['arah']}|{status}"
+    rid = f"{waktu}|{p['arah']}|{status}" + ("|BAYANGAN" if jenis == "BAYANGAN" else "")
     if any(r["id"] == rid for r in rows):
         return
     b, a = p["zona"]
     rows.append(dict(id=rid, waktu=waktu, sesi=sesi, arah=p["arah"], kekuatan=p["kekuatan"],
                      harga=_f(p["harga"]), bawah=_f(b), atas=_f(a), sl=_f(p["sl"]),
                      tp1=_f(p["tps"][0]), tp2=_f(p["tps"][1]), tp3=_f(p["tps"][2]),
-                     status=status, hasil="", tp_maks="0", catatan=catatan))
+                     status=status, hasil="", tp_maks="0", catatan=catatan,
+                     entry=_f(p["entry"]), versi="v2", jenis=jenis, fastbull=fb_label,
+                     fb_buy=f"{fb['buy']*100:.0f}" if fb else ""))
 
 
 def evaluasi(df):
@@ -90,7 +96,10 @@ def evaluasi(df):
         tps = [float(r["tp1"]), float(r["tp2"]), float(r["tp3"])]
         bars = df[df["datetime"] > t0]
         t_isi = datetime.strptime(r["waktu_isi"], FMT) if r.get("waktu_isi") else None
-        isi = atas if beli else bawah
+        if r.get("entry"):                      # v2: limit di tengah area
+            isi = float(r["entry"])
+        else:                                   # baris lama: tepi area
+            isi = atas if beli else bawah
         tp_maks, mfe, mae = 0, 0.0, 0.0
         hasil = None
         for _, b in bars.iterrows():
@@ -99,7 +108,7 @@ def evaluasi(df):
                 if t > t0 + timedelta(hours=BATAS_ISI_JAM):
                     hasil = ("TIDAK_TERISI", t)
                     break
-                kena = b["low"] <= atas if beli else b["high"] >= bawah
+                kena = b["low"] <= isi if beli else b["high"] >= isi
                 if not kena:
                     continue
                 t_isi = t
@@ -139,7 +148,8 @@ def ringkasan(hari=7, sekarang=None):
     sekarang = sekarang or datetime.utcnow() + timedelta(hours=8)   # WITA
     batas = sekarang - timedelta(days=hari)
     r = [x for x in rows if datetime.strptime(x["waktu"], FMT) >= batas]
-    plan = [x for x in r if x["status"] != "SKIP"]
+    bayangan = [x for x in r if x.get("jenis") == "BAYANGAN"]
+    plan = [x for x in r if x["status"] != "SKIP" and x.get("jenis") != "BAYANGAN"]
     skip = [x for x in r if x["status"] == "SKIP"]
     if not r:
         return f"📒 <b>RINGKASAN TRADING PLAN</b> ({hari} hari)\nBelum ada catatan."
@@ -177,11 +187,32 @@ def ringkasan(hari=7, sekarang=None):
             baris.append(f"\n<b>Per {judul.lower()}</b> (TP1 tercapai / selesai):")
             for g, xs in sorted(grup.items()):
                 baris.append(f"• {g}: {sum(int(x['tp_maks'] or 0) >= 1 for x in xs)}/{len(xs)}")
+    def tp1(xs):
+        xs = [x for x in xs if x["status"] == "SELESAI" and x.get("waktu_isi")]
+        return pct(sum(int(x["tp_maks"] or 0) >= 1 for x in xs), len(xs))
+
+    # uji aturan baru (dicek ulang Januari)
+    lama = [x for x in selesai if not x.get("entry")]
+    baru = [x for x in selesai if x.get("entry")]
+    if lama and baru:
+        baris.append("\n<b>Entry</b> (TP1 tercapai / selesai):")
+        baris.append(f"• Tepi area (lama): {tp1(lama)}")
+        baris.append(f"• Tengah area (v2): {tp1(baru)}")
+    fb = [x for x in selesai if x.get("fastbull")]
+    if fb:
+        baris.append("\n<b>FastBull (uji)</b> (TP1 tercapai / selesai):")
+        for lb in ("SEARAH", "BERLAWANAN"):
+            baris.append(f"• {lb}: {tp1([x for x in fb if x['fastbull'] == lb])}")
+    if bayangan:
+        tdk_b = sum(x["hasil"] == "TIDAK_TERISI" for x in bayangan)
+        baris.append(f"\n<b>Plan pagi yang ditahan</b> (bayangan, tidak dikirim): {len(bayangan)}")
+        baris.append(f"• Seandainya dikirim, TP1 tercapai: {tp1(bayangan)} | tidak terisi: {tdk_b}")
     if skip:
         alasan = {}
         for x in skip:
             for a in (x.get("catatan") or "").split(";"):
-                a = a.strip().split(":")[0].split("(")[0].strip()
+                a = a.strip().split("(")[0].split("—")[0]
+                a = re.sub(r"\d+% ATR", "X% ATR", a).strip(" :")
                 if a:
                     alasan[a] = alasan.get(a, 0) + 1
         baris.append("\n<b>Alasan TIDAK ADA SETUP:</b>")

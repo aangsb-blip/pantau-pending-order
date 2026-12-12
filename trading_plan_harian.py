@@ -8,13 +8,22 @@ Secret / env yang dibutuhkan:
   TELEGRAM_TOKEN      -> token bot Telegram (sama dengan gold_agent)
   TELEGRAM_CHAT_ID    -> chat id tujuan (sama dengan gold_agent)
 Opsional:
-  KIRIM_TES=1         -> pakai data contoh (tanpa internet), hanya simpan gambar
+  KIRIM_TES=1         -> pakai data contoh, hanya simpan gambar; catatan ditulis ke file sementara
+                         (FastBull tetap diambil sungguhan untuk menguji koneksinya)
+
+Perubahan 14 Des 2026 (diuji ulang Januari 2027 lewat ringkasan mingguan):
+  - Entry = tengah area (limit). R:R di pesan = R:R sungguhan.
+  - Plan pagi 08:00-09:29 WITA ditahan (jam sapuan rentang Asia). Tetap dicatat sebagai BAYANGAN.
+  - Label FastBull (uji): SEARAH / BERLAWANAN dengan sinyal kontrarian posisi ritel. Tidak memblokir.
 """
 import os, re, sys
 import numpy as np
 import pandas as pd
 import requests
 import catatan_plan as C
+import fastbull_sinyal as FB
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -34,6 +43,8 @@ RETRACE = (0.30, 0.60)    # zona entry = retrace 30%-60% dari leg terakhir
 BATAS_ATR_TERPAKAI = 1.00 # gerak hari ini >= 100% ATR D1 -> jangan kejar
 BATAS_JARAK_D1 = 0.40     # area entry lebih jauh dari 40% ATR D1 -> tidak relevan
 ATR_D1_PERIODE = 14
+# Aturan 3: plan pagi ditahan selama jam sapuan rentang Asia (data 4-11 Des: TP1 hanya 2/10)
+TAHAN_PAGI = ((8, 0), (9, 30))   # [08:00, 09:30) WITA, Senin-Jumat
 JAM_AWAL_HARI = 8         # awal hari = 08:00 WITA (= 00:00 waktu server/GMT, sama dengan Peta Harian)
 TZ = "Asia/Makassar"
 LABEL = os.getenv("SESI_LABEL", "").strip()   # dari Apps Script, mis. "Sesi Pagi · impulsif 08:15–08:30"
@@ -243,7 +254,8 @@ def gambar(df, p, path):
         ax.hlines(v, x0, n + ext, colors=c, lw=1.3)
         ax.text(n + ext + 0.5, y, " " + teks, va="center", fontsize=8.5, color="white",
                 bbox=dict(boxstyle="square,pad=.25", fc=c, ec=c), clip_on=False)
-    ax.text(x1 - 0.5, (atas + bawah) / 2, "Area Entry", ha="right", va="center",
+    ax.hlines(p["entry"], x0, x1, colors="#1a4fa0", lw=1.0, linestyles="--")
+    ax.text(x1 - 0.5, p["entry"], f"Entry {p['entry']:,.2f}", ha="right", va="bottom",
             fontsize=8.5, color="#1a4fa0")
 
     # panah zigzag skenario
@@ -286,7 +298,22 @@ def teks_tanpa_setup(p, alasan, atr_d1, gerak):
             baris_atr_d1(atr_d1, gerak) +
             f"<i>Tunggu plan berikutnya / kotak pagi besok.</i>")
 
-def teks_plan(p, atr_d1=None, gerak=0.0):
+def jam_tahan_pagi(sekarang=None):
+    w = sekarang or datetime.now(ZoneInfo(TZ))
+    hm = (w.hour, w.minute)
+    return w.weekday() <= 4 and TAHAN_PAGI[0] <= hm < TAHAN_PAGI[1]
+
+def teks_tahan_pagi(p, fb):
+    sesi = f"⏰ {LABEL}\n" if LABEL else ""
+    return (f"⏸ <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
+            f"Harga terakhir: {p['harga']:,.2f} | Bias: {p['kekuatan']}\n\n"
+            f"<b>PLAN PAGI DITAHAN</b>\n"
+            f"• Masih jam sapuan rentang Asia (08:00–09:30) — breakout pertama biasanya ±10:00\n"
+            f"• Tunggu plan 09:45\n" +
+            FB.baris_teks(fb, p["arah"]) +
+            f"<i>Plan ini tetap dicatat diam-diam untuk diuji (bayangan).</i>")
+
+def teks_plan(p, atr_d1=None, gerak=0.0, fb=None):
     b, a = p["zona"]
     tp = "\n".join(f"TP{i+1}: {v:,.2f}" for i, v in enumerate(p["tps"]))
     sesi = f"⏰ {LABEL}\n" if LABEL else ""
@@ -294,12 +321,14 @@ def teks_plan(p, atr_d1=None, gerak=0.0):
             f"Harga terakhir: {p['harga']:,.2f}\n"
             f"Prediksi: <b>{p['kekuatan']}</b>\n\n"
             f"<b>{p['arah']} AREA: {b:,.2f} – {a:,.2f}</b>\n"
+            f"Entry (limit, tengah area): <b>{p['entry']:,.2f}</b>\n"
             f"SL: {p['sl']:,.2f}\n{tp}\n"
             f"R:R ≈ " + " / ".join(f"1:{abs(v - p['entry']) / p['risk']:.1f}" for v in p["tps"]) + "\n\n"
             f"❌ Batal jika {p['batal']}\n"
             f"Area: retrace {RETRACE[0]*100:.0f}–{RETRACE[1]*100:.0f}% gelombang terakhir\n" * p["dari_leg"] +
             baris_atr_d1(atr_d1, gerak) +
-            f"ATR M15: {p['atr']:,.2f} | EMA50: {p['ema50']:,.2f} | EMA200: {p['ema200']:,.2f}\n"
+            f"ATR M15: {p['atr']:,.2f} | EMA50: {p['ema50']:,.2f} | EMA200: {p['ema200']:,.2f}\n" +
+            FB.baris_teks(fb, p["arah"]) +
             f"<i>Skenario teknikal, bukan kepastian. Cek kalender berita sebelum entry.</i>")
 
 def kirim(path, caption):
@@ -326,6 +355,11 @@ def kirim_teks(teks):
 
 def main():
     tes = os.getenv("KIRIM_TES") == "1"
+    if tes:                                      # jangan sentuh catatan asli saat uji
+        import shutil
+        if os.path.exists(C.PATH):
+            shutil.copy(C.PATH, "/tmp/plan_log_tes.csv")
+        C.PATH = "/tmp/plan_log_tes.csv"
     df = ambil_data()
     # 1) nilai hasil plan-plan sebelumnya dari candle M15 terbaru
     C.evaluasi(df)
@@ -333,7 +367,8 @@ def main():
 
     # 2) mode ringkasan mingguan (dipanggil workflow ringkasan_plan.yml)
     if "--ringkasan" in sys.argv:
-        teks = C.ringkasan(7, sekarang=df["datetime"].iloc[-1])
+        hari = int(os.getenv("RINGKASAN_HARI", "7") or 7)
+        teks = C.ringkasan(hari, sekarang=df["datetime"].iloc[-1])
         print(teks)
         if not tes:
             kirim_teks(teks)
@@ -354,16 +389,33 @@ def main():
         C.catat(p, "SKIP", LABEL, "; ".join(alasan))
         C.simpan()
         return
+
+    fb = FB.sinyal()                             # uji coba, gagal -> None
+    print("FastBull:", fb)
+    fb_label = FB.label(fb, p["arah"])
+
+    if jam_tahan_pagi() or os.getenv("PAKSA_TAHAN_PAGI") == "1":   # Aturan 3
+        teks = teks_tahan_pagi(p, fb)
+        print(teks)
+        if tes:
+            print("[tes] tidak dikirim")
+        else:
+            kirim_teks(teks)
+            print("Terkirim ke Telegram (plan pagi ditahan)")
+        C.catat(p, "MENUNGGU", LABEL, "Plan pagi ditahan", jenis="BAYANGAN", fb=fb, fb_label=fb_label)
+        C.simpan()
+        return
+
     path = "trading_plan.png"
     gambar(df, p, path)
-    caption = teks_plan(p, atr_d1, gerak)
+    caption = teks_plan(p, atr_d1, gerak, fb)
     print(caption)
     if tes:
         print(f"[tes] gambar disimpan di {path}, tidak dikirim")
     else:
         kirim(path, caption)
         print("Terkirim ke Telegram")
-    C.catat(p, "MENUNGGU", LABEL)
+    C.catat(p, "MENUNGGU", LABEL, fb=fb, fb_label=fb_label)
     C.simpan()
 
 if __name__ == "__main__":
