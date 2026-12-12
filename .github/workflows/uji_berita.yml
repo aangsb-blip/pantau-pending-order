@@ -1,0 +1,31 @@
+name: Uji Candle Berita (CPI/NFP/FOMC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [uji-berita]
+    paths: [uji_berita.py, .github/workflows/uji_berita.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  ambil:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas
+      - run: python uji_berita.py
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+      - name: Simpan data ke branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add berita
+          git commit -m "Data candle M1 sekitar rilis berita" || echo "tidak ada data baru"
+          git push
