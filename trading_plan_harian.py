@@ -228,12 +228,14 @@ def gambar(df, p, path):
     fig, ax = plt.subplots(figsize=(10, 6.2), dpi=150)
     fig.patch.set_facecolor("#0b1030"); ax.set_facecolor("white")
 
+    # tinggi badan minimum candle doji: 0,2% dari rentang chart (dulu 0,01 tetap = 100 pip di GBPUSD)
+    badan_min = max((d["high"].max() - d["low"].min()) * 0.002, 1e-9)
     for i, r in d.iterrows():
         naik = r.close >= r.open
         warna = "#26a69a" if naik else "#ef5350"
         ax.vlines(i, r.low, r.high, color=warna, lw=0.8)
         ax.add_patch(Rectangle((i - 0.3, min(r.open, r.close)), 0.6,
-                               max(abs(r.close - r.open), 0.01), color=warna))
+                               max(abs(r.close - r.open), badan_min), color=warna))
     ax.plot(range(n), p["ema50_seri"].iloc[-n:].values, color="#f4a261", lw=1, label="EMA50")
 
     x0, x1 = n + 1, n + ext - 6
