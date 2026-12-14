@@ -37,6 +37,8 @@ from datetime import datetime, timezone, timedelta
 
 import requests
 
+import kontrol_pair
+
 UTC = timezone.utc
 WITA = timezone(timedelta(hours=8))
 
@@ -54,7 +56,8 @@ def _env(nama, default, tipe=str):
         return default
 
 
-SYMBOL = "XAU/USD"
+SYMBOL = "XAU/USD"          # diganti otomatis oleh pair aktif (/request di Telegram)
+PAIR = kontrol_pair.Pair("XAUUSD")
 TD_URL = "https://api.twelvedata.com/time_series"
 
 # --- Panel ATR: disamakan dengan xauusd_structure_analyzer.py (dan ATR_D1_Panel.mq4 dengan TF M15) ---
@@ -105,7 +108,7 @@ class DataError(Exception):
 # UTILITAS
 # =====================================================================
 def fmt(x):
-    return f"{x:.2f}"
+    return f"{x:.{PAIR.desimal}f}"
 
 
 def sgn(x):
@@ -123,7 +126,9 @@ def waktu_wita(now):
 
 
 def pasar_tutup(now):
-    """Emas: tutup Jumat ~22:00 UTC sampai Minggu ~23:00 UTC."""
+    """Emas/forex: tutup Jumat ~22:00 UTC sampai Minggu ~23:00 UTC. Kripto: buka 24 jam."""
+    if PAIR.kripto:
+        return False
     wd = now.weekday()
     if wd == 5:
         return True
@@ -598,7 +603,7 @@ def susun_pesan(s, now, paksa=False):
     else:
         judul = "tidak ada arah jelas (kedua indikator netral)"
 
-    baris = [f"🔔 MOMENTUM GOLD | {waktu_wita(now)}", f"KESIMPULAN: {judul}"]
+    baris = [f"🔔 MOMENTUM {PAIR.nama} | {waktu_wita(now)}", f"KESIMPULAN: {judul}"]
     if s["telat"] and kode is not None:
         baris.append(f"⚠️ TELAT: ATR {tfl} terpakai {s['terpakai']:.0f}%, jangan kejar market")
     if paksa and (s["tutup"] or s["basi"]):
@@ -658,7 +663,7 @@ def susun_pesan_impuls(s, imp, now):
     nama = "NAIK" if imp["arah"] > 0 else "TURUN"
     awal, akhir = (imp["lo"], imp["hi"]) if imp["arah"] > 0 else (imp["hi"], imp["lo"])
     return "\n".join([
-        f"⚡ BIG TREND GOLD | {waktu_wita(now)}",
+        f"⚡ BIG TREND {PAIR.nama} | {waktu_wita(now)}",
         f"{nama} {fmt(imp['rentang'])} dalam {imp['menit']} menit ({imp['kali']:.1f}x ATR {tfl} {fmt(s['atr'])})",
         f"{fmt(awal)} -> {fmt(akhir)} | harga sekarang {fmt(s['harga'])}",
         f"Bias: ATR {tfl} {s['skor_d1']:+d} | Advice H1 {adv['skor']:+d}/4 | Struktur H1 {nama_struktur(s['st'])}",
@@ -751,9 +756,26 @@ def catat_gagal(state, e, now, dry):
 # =====================================================================
 # SATU SIKLUS
 # =====================================================================
+def pakai_pair(state):
+    """Baca pair aktif (/request). Pindah pair -> cache perhitungan & status kirim pair lama dibuang."""
+    global PAIR, SYMBOL
+    PAIR = kontrol_pair.baca()
+    SYMBOL = PAIR.simbol
+    print(f"Pair aktif: {PAIR}")
+    if state.get("pair", "XAUUSD") != PAIR.kode:
+        for k in ("calc", "kirim", "impuls", "hb"):
+            state.pop(k, None)
+        print(f"Pindah pair {state.get('pair', 'XAUUSD')} -> {PAIR.kode}: status lama direset")
+    state["pair"] = PAIR.kode
+
+
 def jalankan_sekali(paksa=False, dry=False):
     now = datetime.now(UTC)
     state = muat_state()
+    pakai_pair(state)
+    if PAIR.exit:
+        print("Mode /exit: semua pengiriman berhenti sampai /request atau /start. Tidak ada yang dikirim.")
+        return 0
     try:
         snap = ambil_snapshot(state, now, paksa)
         state.setdefault("gagal", {"n": 0, "alert_ts": state.get("gagal", {}).get("alert_ts", 0)})["n"] = 0
@@ -816,7 +838,7 @@ def jalankan_sekali(paksa=False, dry=False):
             state["hb"] = ts
         elif ts - hb >= HEARTBEAT_JAM * 3600:
             try:
-                kirim_telegram(f"💚 Pemantau momen hidup | {waktu_wita(now)} | kesimpulan terakhir: {kes['key'] or 'tidak ada'}")
+                kirim_telegram(f"💚 Pemantau momen {PAIR.kode} hidup | {waktu_wita(now)} | kesimpulan terakhir: {kes['key'] or 'tidak ada'}")
                 state["hb"] = ts
             except Exception as e:
                 print("Gagal kirim heartbeat:", e)

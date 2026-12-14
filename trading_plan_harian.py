@@ -24,6 +24,7 @@ import requests
 import catatan_plan as C
 import fastbull_sinyal as FB
 import pagi as PG
+import kontrol_pair as KP
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import matplotlib
@@ -31,7 +32,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
-SIMBOL = "XAU/USD"
+SIMBOL = "XAU/USD"        # diganti pair aktif (/request di Telegram) di main()
+P = KP.Pair("XAUUSD")     # format harga & pip sesuai pair
 TF = "15min"
 JUMLAH_BAR = 320          # >200 supaya EMA200 valid
 TAMPIL_BAR = 96           # 96 candle M15 = 24 jam terakhir
@@ -152,7 +154,7 @@ def hitung_plan(df):
         tps = [entry - k * risk for k in R_TP]
         geser = min(0, akhir["low"].min() - tps[0])   # TP1 minimal di swing low terdekat
         tps = [v + geser for v in tps]
-        batal = f"M15 close di atas {atas:,.2f}"
+        batal = f"M15 close di atas {P.f(atas)}"
     else:
         if zona_leg:
             bawah, atas = zona_leg
@@ -165,7 +167,7 @@ def hitung_plan(df):
         tps = [entry + k * risk for k in R_TP]
         geser = max(0, akhir["high"].max() - tps[0])  # TP1 minimal di swing high terdekat
         tps = [v + geser for v in tps]
-        batal = f"M15 close di bawah {bawah:,.2f}"
+        batal = f"M15 close di bawah {P.f(bawah)}"
 
     return dict(arah=arah, kekuatan=kekuatan, harga=harga, atr=atr,
                 ema50=e50, ema200=e200, zona=(bawah, atas), entry=entry,
@@ -208,12 +210,12 @@ def cek_filter(p, atr_d1, gerak):
     if atr_d1:
         terpakai = gerak / atr_d1
         if terpakai >= BATAS_ATR_TERPAKAI:
-            alasan.append(f"Gerak hari ini sudah {terpakai*100:.0f}% ATR D1 ({gerak*10:,.0f} pip) — jangan kejar")
+            alasan.append(f"Gerak hari ini sudah {terpakai*100:.0f}% ATR D1 ({P.pips(gerak)}) — jangan kejar")
         b, a = p["zona"]
         jarak = (p["harga"] - a) if p["arah"] == "BUY" else (b - p["harga"])
         if jarak > BATAS_JARAK_D1 * atr_d1:
-            alasan.append(f"Area entry terlalu jauh: {jarak*10:,.0f} pip dari harga "
-                          f"(batas {BATAS_JARAK_D1*atr_d1*10:,.0f} pip = {BATAS_JARAK_D1*100:.0f}% ATR D1)")
+            alasan.append(f"Area entry terlalu jauh: {P.pips(jarak)} dari harga "
+                          f"(batas {P.pips(BATAS_JARAK_D1*atr_d1)} = {BATAS_JARAK_D1*100:.0f}% ATR D1)")
     if p["retrace_lewat"]:
         alasan.append(f"Harga sudah retrace lebih dari {RETRACE[1]*100:.0f}% gelombang terakhir — arah diragukan")
     return alasan
@@ -244,9 +246,9 @@ def gambar(df, p, path):
     if p["arah"] == "BUY":
         ax.fill_between([x0, x1], sl, bawah, color="#f5b5b5", alpha=.6)
 
-    garis = [(sl, f"SL {sl:,.2f}", "#d62828"),
-             (atas, f"{atas:,.2f}", "#1a4fa0"), (bawah, f"{bawah:,.2f}", "#1a4fa0")]
-    garis += [(v, f"TP{i+1} {v:,.2f}", "#1a4fa0") for i, v in enumerate(p["tps"])]
+    garis = [(sl, f"SL {P.f(sl)}", "#d62828"),
+             (atas, f"{P.f(atas)}", "#1a4fa0"), (bawah, f"{P.f(bawah)}", "#1a4fa0")]
+    garis += [(v, f"TP{i+1} {P.f(v)}", "#1a4fa0") for i, v in enumerate(p["tps"])]
     garis.sort(key=lambda g: g[0])
     min_jarak = (max(g[0] for g in garis) - min(g[0] for g in garis)) * 0.045
     pos_label = []
@@ -259,7 +261,7 @@ def gambar(df, p, path):
                 bbox=dict(boxstyle="square,pad=.25", fc=c, ec=c), clip_on=False)
     ax.text(x1 - 0.5, (atas + bawah) / 2, "Area Entry", ha="right", va="center",
             fontsize=8.5, color="#1a4fa0")
-    ax.text(x1 - 0.5, p["isi"], f"Entry {p['isi']:,.2f}", ha="right", va="bottom" if p["arah"] == "BUY" else "top",
+    ax.text(x1 - 0.5, p["isi"], f"Entry {P.f(p['isi'])}", ha="right", va="bottom" if p["arah"] == "BUY" else "top",
             fontsize=8.5, color="#1a4fa0")
 
     # panah zigzag skenario
@@ -277,11 +279,11 @@ def gambar(df, p, path):
     lo = min(d["low"].min(), sl, tp3); hi = max(d["high"].max(), sl, tp3)
     ax.set_ylim(lo - (hi - lo) * .05, hi + (hi - lo) * .05)
     ax.tick_params(colors="white"); ax.grid(alpha=.2)
-    ax.set_title("XAUUSD · M15" + (f"   |   {LABEL}" if LABEL else ""), fontsize=9, loc="left", color="white")
+    ax.set_title(f"{P.kode} · M15" + (f"   |   {LABEL}" if LABEL else ""), fontsize=9, loc="left", color="white")
     tgl = p["waktu"].strftime("%d %b %Y %H:%M")
-    fig.text(.05, .93, f"TRADING PLAN XAUUSD / GOLD (M15) — {tgl}", color="white", fontsize=15, weight="bold")
-    fig.text(.05, .03, f"Prediksi: {p['kekuatan']}  |  {p['arah']} {bawah:,.2f}–{atas:,.2f}  |  "
-             f"SL {sl:,.2f}", color="#ffb703", fontsize=10.5, weight="bold")
+    fig.text(.05, .93, f"TRADING PLAN {P.kode}" + (" / GOLD" if P.emas else "") + f" (M15) — {tgl}", color="white", fontsize=15, weight="bold")
+    fig.text(.05, .03, f"Prediksi: {p['kekuatan']}  |  {p['arah']} {P.f(bawah)}–{P.f(atas)}  |  "
+             f"SL {P.f(sl)}", color="#ffb703", fontsize=10.5, weight="bold")
     plt.subplots_adjust(top=.87, bottom=.11, left=.07, right=.84)
     plt.savefig(path, facecolor=fig.get_facecolor()); plt.close(fig)
 
@@ -289,16 +291,16 @@ def gambar(df, p, path):
 def baris_atr_d1(atr_d1, gerak):
     if not atr_d1:
         return "ATR D1: tidak tersedia (filter jarak/ATR dilewati)\n"
-    return f"ATR D1: {atr_d1:,.2f} ({atr_d1*10:,.0f} pip) | terpakai hari ini: {gerak/atr_d1*100:.0f}%\n"
+    return f"ATR D1: {P.f(atr_d1)} ({P.pips(atr_d1)}) | terpakai hari ini: {gerak/atr_d1*100:.0f}%\n"
 
 def teks_tanpa_setup(p, alasan, atr_d1, gerak):
     sesi = f"⏰ {LABEL}\n" if LABEL else ""
     b, a = p["zona"]
-    return (f"⏸ <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
-            f"Harga terakhir: {p['harga']:,.2f} | Bias: {p['kekuatan']}\n\n"
+    return (f"⏸ <b>TRADING PLAN {P.kode} (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
+            f"Harga terakhir: {P.f(p['harga'])} | Bias: {p['kekuatan']}\n\n"
             f"<b>TIDAK ADA SETUP — jangan kejar</b>\n" +
             "".join(f"• {x}\n" for x in alasan) +
-            f"\n(Area {p['arah']} kalau dihitung: {b:,.2f} – {a:,.2f}, tidak disarankan)\n" +
+            f"\n(Area {p['arah']} kalau dihitung: {P.f(b)} – {P.f(a)}, tidak disarankan)\n" +
             baris_atr_d1(atr_d1, gerak) +
             f"<i>Tunggu plan berikutnya / kotak pagi besok.</i>")
 
@@ -309,8 +311,8 @@ def jam_tahan_pagi(sekarang=None):
 
 def teks_tahan_pagi(p, fb):
     sesi = f"⏰ {LABEL}\n" if LABEL else ""
-    return (f"⏸ <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
-            f"Harga terakhir: {p['harga']:,.2f} | Bias: {p['kekuatan']}\n\n"
+    return (f"⏸ <b>TRADING PLAN {P.kode} (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
+            f"Harga terakhir: {P.f(p['harga'])} | Bias: {p['kekuatan']}\n\n"
             f"<b>PLAN PAGI DITAHAN</b>\n"
             f"• Masih jam sapuan rentang Asia (08:00–09:30) — breakout pertama biasanya ±10:00\n"
             f"• Plan pagi khusus (lawan sapuan rentang 08:00–09:00) dikirim ±09:00\n" +
@@ -320,15 +322,15 @@ def teks_tahan_pagi(p, fb):
 def teks_pagi(tanggal, L, s, fb):
     pip = lambda x: f"{x * 10:,.0f} pip"
     t = (f"🌅 <b>PLAN PAGI KHUSUS XAUUSD</b> — {tanggal:%a, %d %b %Y}\n"
-         f"Rentang 08:00–09:00: <b>{L['lo']:,.2f} – {L['hi']:,.2f}</b> ({pip(L['hi'] - L['lo'])})\n\n"
+         f"Rentang 08:00–09:00: <b>{P.f(L['lo'])} – {P.f(L['hi'])}</b> ({pip(L['hi'] - L['lo'])})\n\n"
          f"Ide: sisi rentang yang disentuh pertama biasanya hanya sapuan, lalu harga kembali ke tengah.\n\n"
-         f"🔴 <b>SELL LIMIT {L['hi']:,.2f}</b>\n   SL {L['sl_sell']:,.2f} | TP {L['tengah']:,.2f}\n"
-         f"🟢 <b>BUY LIMIT {L['lo']:,.2f}</b>\n   SL {L['sl_buy']:,.2f} | TP {L['tengah']:,.2f}\n\n"
+         f"🔴 <b>SELL LIMIT {P.f(L['hi'])}</b>\n   SL {P.f(L['sl_sell'])} | TP {P.f(L['tengah'])}\n"
+         f"🟢 <b>BUY LIMIT {P.f(L['lo'])}</b>\n   SL {P.f(L['sl_buy'])} | TP {P.f(L['tengah'])}\n\n"
          f"• Pasang keduanya. Yang tersentuh duluan dipakai, <b>hapus yang satunya</b>.\n"
          f"• Hapus semua kalau belum tersentuh sampai 11:00 WITA.\n"
          f"• SL & TP sama-sama {pip(L['setengah'])} (R:R 1:1). Sesuaikan lot dengan jarak SL ini.\n")
     if s["status"] in ("AKTIF", "SELESAI"):
-        t += (f"\n⚠️ Sudah tersentuh {s['waktu_isi']:%H:%M}: <b>{s['arah']}</b> di {s['isi']:,.2f}"
+        t += (f"\n⚠️ Sudah tersentuh {s['waktu_isi']:%H:%M}: <b>{s['arah']}</b> di {P.f(s['isi'])}"
               + (f" — sudah selesai: {s['hasil']}" if s["status"] == "SELESAI" else " — masih berjalan") + "\n")
     elif s["status"] == "DUA_SISI":
         t += "\n⚠️ Satu candle sudah menyapu dua sisi — hari ini dilewati.\n"
@@ -364,20 +366,20 @@ def plan_pagi(df, tes):
 
 def teks_plan(p, atr_d1=None, gerak=0.0, fb=None):
     b, a = p["zona"]
-    tp = "\n".join(f"TP{i+1}: {v:,.2f}" for i, v in enumerate(p["tps"]))
+    tp = "\n".join(f"TP{i+1}: {P.f(v)}" for i, v in enumerate(p["tps"]))
     sesi = f"⏰ {LABEL}\n" if LABEL else ""
-    return (f"📊 <b>TRADING PLAN XAUUSD (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
-            f"Harga terakhir: {p['harga']:,.2f}\n"
+    return (f"📊 <b>TRADING PLAN {P.kode} (M15)</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n" + sesi +
+            f"Harga terakhir: {P.f(p['harga'])}\n"
             f"Prediksi: <b>{p['kekuatan']}</b>\n\n"
-            f"<b>{p['arah']} AREA: {b:,.2f} – {a:,.2f}</b>\n"
-            f"Entry (limit, tepi area): <b>{p['isi']:,.2f}</b>\n"
-            f"SL: {p['sl']:,.2f}\n{tp}\n"
+            f"<b>{p['arah']} AREA: {P.f(b)} – {P.f(a)}</b>\n"
+            f"Entry (limit, tepi area): <b>{P.f(p['isi'])}</b>\n"
+            f"SL: {P.f(p['sl'])}\n{tp}\n"
             f"R:R ≈ " + " / ".join(f"1:{abs(v - p['isi']) / abs(p['isi'] - p['sl']):.1f}" for v in p["tps"]) + "\n\n"
             f"❌ Batal jika {p['batal']}\n"
             f"Area: retrace {RETRACE[0]*100:.0f}–{RETRACE[1]*100:.0f}% gelombang terakhir\n" * p["dari_leg"] +
             baris_atr_d1(atr_d1, gerak) +
-            f"ATR M15: {p['atr']:,.2f} | EMA50: {p['ema50']:,.2f} | EMA200: {p['ema200']:,.2f}\n" +
-            FB.baris_teks(fb, p["arah"]) +
+            f"ATR M15: {P.f(p['atr'])} | EMA50: {P.f(p['ema50'])} | EMA200: {P.f(p['ema200'])}\n" +
+            (FB.baris_teks(fb, p["arah"]) if P.emas else "") +
             f"<i>Skenario teknikal, bukan kepastian. Cek kalender berita sebelum entry.</i>")
 
 def kirim(path, caption):
@@ -403,7 +405,18 @@ def kirim_teks(teks):
     r.raise_for_status()
 
 def main():
+    global SIMBOL, P
     tes = os.getenv("KIRIM_TES") == "1" or os.getenv("TANPA_KIRIM") == "1"
+    aktif = KP.baca()                            # pair pilihan /request di Telegram
+    print("Pair aktif:", aktif)
+    if aktif.exit:
+        print("Mode /exit: semua pengiriman berhenti sampai /request atau /start. Tidak ada yang dikirim.")
+        return
+    if "--ringkasan" not in sys.argv:            # ringkasan = review plan XAUUSD, tetap emas
+        if "--pagi" in sys.argv and not aktif.emas:
+            print(f"Plan pagi khusus hanya untuk XAUUSD; pair aktif {aktif.kode}, tidak dikirim.")
+            return
+        P, SIMBOL = aktif, aktif.simbol
     if tes:                                      # jangan sentuh catatan asli saat uji
         import shutil
         if os.path.exists(C.PATH):
@@ -411,8 +424,10 @@ def main():
         C.PATH = "/tmp/plan_log_tes.csv"
     df = ambil_data()
     # 1) nilai hasil plan-plan sebelumnya dari candle M15 terbaru
-    C.evaluasi(df)
-    C.simpan()
+    #    (catatan & evaluasi hanya untuk XAUUSD; pair lain tidak dicatat supaya review emas tidak tercampur)
+    if P.emas:
+        C.evaluasi(df)
+        C.simpan()
 
     # 2) mode ringkasan mingguan (dipanggil workflow ringkasan_plan.yml)
     if "--ringkasan" in sys.argv:
@@ -439,15 +454,16 @@ def main():
         else:
             kirim_teks(teks)
             print("Terkirim ke Telegram (tanpa setup)")
-        C.catat(p, "SKIP", LABEL, "; ".join(alasan))
-        C.simpan()
+        if P.emas:
+            C.catat(p, "SKIP", LABEL, "; ".join(alasan))
+            C.simpan()
         return
 
-    fb = FB.sinyal()                             # uji coba, gagal -> None
+    fb = FB.sinyal() if P.emas else None         # FastBull hanya tersedia untuk XAUUSD
     print("FastBull:", fb)
     fb_label = FB.label(fb, p["arah"])
 
-    if jam_tahan_pagi() or os.getenv("PAKSA_TAHAN_PAGI") == "1":   # Aturan 3
+    if P.emas and (jam_tahan_pagi() or os.getenv("PAKSA_TAHAN_PAGI") == "1"):   # Aturan 3 (khusus emas)
         teks = teks_tahan_pagi(p, fb)
         print(teks)
         if tes:
@@ -468,8 +484,9 @@ def main():
     else:
         kirim(path, caption)
         print("Terkirim ke Telegram")
-    C.catat(p, "MENUNGGU", LABEL, fb=fb, fb_label=fb_label)
-    C.simpan()
+    if P.emas:
+        C.catat(p, "MENUNGGU", LABEL, fb=fb, fb_label=fb_label)
+        C.simpan()
 
 if __name__ == "__main__":
     main()

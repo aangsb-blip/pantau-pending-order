@@ -57,6 +57,7 @@ jobs:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}      # baca pair aktif (kontrol/pair_aktif.json)
         run: python pantau_momen.py --once ${{ inputs.kirim_tes == true && '--kirim-sekarang' || '' }}
 
       - name: Simpan status
