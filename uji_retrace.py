@@ -100,6 +100,7 @@ def main():
     df = ambil()
     print(f"\nData M1: {df.datetime.iloc[0]} s/d {df.datetime.iloc[-1]} ({len(df)} bar)")
     sw = zigzag(df.high.values, df.low.values, AMBANG * PIP)
+    sw_kecil = zigzag(df.high.values, df.low.values, 30 * PIP)
     print("swing:", len(sw))
     atr_d = (df.set_index("datetime").resample("1D").agg({"high": "max", "low": "min"})
              .dropna().eval("high-low").rolling(14).mean().shift())
@@ -116,11 +117,25 @@ def main():
             continue
         tgl = pd.Timestamp(df.datetime.iloc[iC]).normalize()
         atr = atr_d.get(tgl, np.nan) / PIP
+        # struktur: swing kecil (zigzag 30 pip) di dalam gelombang A->B yang ditembus C,
+        # dihitung mundur dari B (higher low terakhir dulu, untuk tren naik)
+        jenis = -1 if naik else 1
+        kecil = [p for (ix, p, tp) in sw_kecil if iA < ix < iB and tp == jenis]
+        struktur = 0
+        for pm in reversed(kecil):
+            if (C < pm) if naik else (C > pm):
+                struktur += 1
+            else:
+                break
+        menit_retrace = (df.datetime.iloc[iC] - df.datetime.iloc[iB]).total_seconds() / 60
         baris.append(dict(waktu=df.datetime.iloc[iC], arah="NAIK" if naik else "TURUN", leg=S, retrace=D,
+                          struktur=struktur, menit_retrace=menit_retrace,
+                          kecepatan=D / max(menit_retrace, 1), sesi_B=sesi(df.datetime.iloc[iB].hour),
                           retrace_pct=D / S * 100, retrace_atr=D / atr if atr == atr else np.nan,
                           hasil=hasil, menit_lanjut=menit, sesi=sesi(df.datetime.iloc[iC].hour)))
     t = pd.DataFrame(baris)
     t.to_csv("hasil_uji_retrace.csv", index=False)
+    tambahan(t)
     print(f"Gelombang >= {MIN_LEG} pip yang dinilai: {len(t)}\n")
 
     def tabel(kol, bins, label, judul):
@@ -157,6 +172,43 @@ def main():
     for nm, x in (("paruh 1", t.iloc[:paruh]), ("paruh 2", t.iloc[paruh:])):
         y = x[x.retrace >= 230]; z = x[x.retrace < 200]
         print(f"{nm}: 230+ balik {(y.hasil=='BALIK').mean()*100:.0f}% (n={len(y)}) | 100-200 lanjut {(z.hasil=='LANJUT').mean()*100:.0f}% (n={len(z)})")
+
+
+def tambahan(t):
+    f = lambda y: (f"n={len(y):3d} lanjut {(y.hasil=='LANJUT').mean()*100:3.0f}% balik {(y.hasil=='BALIK').mean()*100:3.0f}%"
+                   if len(y) else "n=  0")
+    print("\n=== Retrace 300+ per sesi (sesi saat retrace terjadi) ===")
+    for s_, x in t[t.retrace >= 300].groupby("sesi_B"):
+        print(f"{s_:12s} {f(x)}")
+    print("\n=== Retrace 230+ per sesi ===")
+    for s_, x in t[t.retrace >= 230].groupby("sesi_B"):
+        print(f"{s_:12s} {f(x)}")
+    print("\n=== Berapa struktur (swing) sebelumnya yang ditembus retrace ===")
+    for k in (0, 1, 2, 3):
+        x = t[t.struktur == k] if k < 3 else t[t.struktur >= 3]
+        print(f"{('3+' if k == 3 else str(k)):3s} struktur: {f(x)}")
+    print("   ... khusus retrace 200+:")
+    for k in (0, 1, 2, 3):
+        y = t[t.retrace >= 200]
+        x = y[y.struktur == k] if k < 3 else y[y.struktur >= 3]
+        print(f"   {('3+' if k == 3 else str(k)):3s} struktur: {f(x)}")
+    print("\n=== Kecepatan retrace (pip per menit) — 'lurus ke bawah' ===")
+    for lo_, hi_ in ((200, 300), (230, 10000), (300, 10000)):
+        y = t[(t.retrace >= lo_) & (t.retrace < hi_)]
+        if len(y) < 4:
+            continue
+        q = y.kecepatan.median()
+        print(f"retrace {lo_}-{hi_ if hi_ < 10000 else '+'}: median {q:.1f} pip/mnt")
+        print(f"   cepat (>= {q:.1f}): {f(y[y.kecepatan >= q])}")
+        print(f"   pelan (<  {q:.1f}): {f(y[y.kecepatan < q])}")
+    for v in (10, 15, 20):
+        y = t[(t.retrace >= 200) & (t.kecepatan >= v)]
+        print(f"retrace 200+ dengan kecepatan >= {v} pip/mnt: {f(y)}")
+    print("\n=== Gabungan: 230+ DAN tembus 3+ struktur, per sesi ===")
+    y = t[(t.retrace >= 230) & (t.struktur >= 3)]
+    print(f"semua        {f(y)}")
+    for s_, x in y.groupby("sesi_B"):
+        print(f"{s_:12s} {f(x)}")
 
 
 if __name__ == "__main__":
