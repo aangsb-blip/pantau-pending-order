@@ -27,7 +27,7 @@ FMT = "%Y-%m-%d %H:%M"
 KOLOM = ["id", "waktu", "sesi", "arah", "kekuatan", "harga", "bawah", "atas", "sl",
          "tp1", "tp2", "tp3", "status", "waktu_isi", "hasil", "tp_maks",
          "mfe_pip", "mae_pip", "waktu_selesai", "catatan",
-         "entry", "versi", "jenis", "fastbull", "fb_buy", "r"]
+         "entry", "versi", "jenis", "fastbull", "fb_buy", "r", "retrace"]
 
 _rows = None
 
@@ -60,11 +60,11 @@ def _f(x):
     return f"{x:.2f}"
 
 
-def catat(p, status, sesi="", catatan="", jenis="PLAN", fb=None, fb_label=""):
+def catat(p, status, sesi="", catatan="", jenis="PLAN", fb=None, fb_label="", retrace=""):
     """status: MENUNGGU (plan dikirim / bayangan) atau SKIP (TIDAK ADA SETUP)."""
     rows = muat()
     waktu = p["waktu"].strftime(FMT)
-    rid = f"{waktu}|{p['arah']}|{status}" + ("|BAYANGAN" if jenis == "BAYANGAN" else "")
+    rid = f"{waktu}|{p['arah']}|{status}" + (f"|{jenis}" if jenis in ("BAYANGAN", "TAHAN_RETRACE") else "")
     if any(r["id"] == rid for r in rows):
         return
     b, a = p["zona"]
@@ -73,7 +73,7 @@ def catat(p, status, sesi="", catatan="", jenis="PLAN", fb=None, fb_label=""):
                      tp1=_f(p["tps"][0]), tp2=_f(p["tps"][1]), tp3=_f(p["tps"][2]),
                      status=status, hasil="", tp_maks="0", catatan=catatan,
                      entry=_f(p.get("isi", p["entry"])), versi="v2", jenis=jenis, fastbull=fb_label,
-                     fb_buy=f"{fb['buy']*100:.0f}" if fb else ""))
+                     fb_buy=f"{fb['buy']*100:.0f}" if fb else "", retrace=retrace))
 
 
 def catat_pagi(tanggal, hi, lo, fb=None, sesi="Plan Pagi Khusus"):
@@ -186,7 +186,8 @@ def ringkasan(hari=7, sekarang=None):
     r = [x for x in rows if datetime.strptime(x["waktu"], FMT) >= batas]
     bayangan = [x for x in r if x.get("jenis") == "BAYANGAN"]
     khusus_pagi = [x for x in r if x.get("jenis") == "PAGI"]
-    plan = [x for x in r if x["status"] != "SKIP" and x.get("jenis") not in ("BAYANGAN", "PAGI")]
+    ditahan_rt = [x for x in r if x.get("jenis") == "TAHAN_RETRACE"]
+    plan = [x for x in r if x["status"] != "SKIP" and x.get("jenis") not in ("BAYANGAN", "PAGI", "TAHAN_RETRACE")]
     skip = [x for x in r if x["status"] == "SKIP"]
     if not r:
         return f"📒 <b>RINGKASAN TRADING PLAN</b> ({hari} hari)\nBelum ada catatan."
@@ -233,6 +234,13 @@ def ringkasan(hari=7, sekarang=None):
         baris.append("\n<b>FastBull (uji)</b> (TP1 tercapai / selesai):")
         for lb in ("SEARAH", "BERLAWANAN"):
             baris.append(f"• {lb}: {tp1([x for x in fb if x['fastbull'] == lb])}")
+    rt = [x for x in selesai if x.get("retrace")]
+    if rt:
+        baris.append("\n<b>Retrace (uji)</b> (TP1 tercapai / selesai):")
+        for lb in ("SEARAH", "BERLAWANAN"):
+            baris.append(f"• Plan {lb}: {tp1([x for x in rt if x['retrace'] == lb])}")
+    if ditahan_rt:
+        baris.append(f"• Ditahan filter retrace: {len(ditahan_rt)} plan, seandainya dikirim TP1: {tp1(ditahan_rt)}")
     if khusus_pagi:
         sel = [x for x in khusus_pagi if x["status"] == "SELESAI" and x.get("waktu_isi")]
         rs = [float(x["r"] or 0) for x in sel]
