@@ -16,6 +16,9 @@ Perubahan 14 Des 2026 (diuji ulang Januari 2027 lewat ringkasan mingguan):
     (Entry tengah area sudah diuji 12 Des dan lebih buruk: -12,1 R vs -8,4 R, jadi tidak dipakai.)
   - Plan pagi 08:00-09:29 WITA ditahan (jam sapuan rentang Asia). Tetap dicatat sebagai BAYANGAN.
   - Label FastBull (uji): SEARAH / BERLAWANAN dengan sinyal kontrarian posisi ritel. Tidak memblokir.
+Perubahan 16 Des 2026: tebakan retrace (retrace_pantau.py) di setiap plan emas + skor + kalibrasi harian.
+  Jadi FILTER (plan berlawanan ditahan, dicatat jenis TAHAN_RETRACE) hanya kalau skornya menunjukkan plan
+  berlawanan sering kena SL.
 """
 import os, re, sys
 import numpy as np
@@ -23,6 +26,7 @@ import pandas as pd
 import requests
 import catatan_plan as C
 import fastbull_sinyal as FB
+import retrace_pantau as RT
 import pagi as PG
 import kontrol_pair as KP
 from datetime import datetime
@@ -366,7 +370,7 @@ def plan_pagi(df, tes):
     C.evaluasi(df)
     C.simpan()
 
-def teks_plan(p, atr_d1=None, gerak=0.0, fb=None):
+def teks_plan(p, atr_d1=None, gerak=0.0, fb=None, rt_teks=""):
     b, a = p["zona"]
     tp = "\n".join(f"TP{i+1}: {P.f(v)}" for i, v in enumerate(p["tps"]))
     sesi = f"⏰ {LABEL}\n" if LABEL else ""
@@ -381,7 +385,7 @@ def teks_plan(p, atr_d1=None, gerak=0.0, fb=None):
             f"Area: retrace {RETRACE[0]*100:.0f}–{RETRACE[1]*100:.0f}% gelombang terakhir\n" * p["dari_leg"] +
             baris_atr_d1(atr_d1, gerak) +
             f"ATR M15: {P.f(p['atr'])} | EMA50: {P.f(p['ema50'])} | EMA200: {P.f(p['ema200'])}\n" +
-            (FB.baris_teks(fb, p["arah"]) if P.emas else "") +
+            (FB.baris_teks(fb, p["arah"]) if P.emas else "") + rt_teks +
             f"<i>Skenario teknikal, bukan kepastian. Cek kalender berita sebelum entry.</i>")
 
 def kirim(path, caption):
@@ -424,6 +428,10 @@ def main():
         if os.path.exists(C.PATH):
             shutil.copy(C.PATH, "/tmp/plan_log_tes.csv")
         C.PATH = "/tmp/plan_log_tes.csv"
+        for asli, tmp in ((RT.LOG, "/tmp/retrace_log_tes.csv"), (RT.STATE, "/tmp/retrace_state_tes.json")):
+            if os.path.exists(asli):
+                shutil.copy(asli, tmp)
+        RT.LOG, RT.STATE = "/tmp/retrace_log_tes.csv", "/tmp/retrace_state_tes.json"
     df = ambil_data()
     # 1) nilai hasil plan-plan sebelumnya dari candle M15 terbaru
     #    (catatan & evaluasi hanya untuk XAUUSD; pair lain tidak dicatat supaya review emas tidak tercampur)
@@ -434,7 +442,7 @@ def main():
     # 2) mode ringkasan mingguan (dipanggil workflow ringkasan_plan.yml)
     if "--ringkasan" in sys.argv:
         hari = int(os.getenv("RINGKASAN_HARI", "7") or 7)
-        teks = C.ringkasan(hari, sekarang=df["datetime"].iloc[-1])
+        teks = C.ringkasan(hari, sekarang=df["datetime"].iloc[-1]) + RT.ringkasan(hari, sekarang=df["datetime"].iloc[-1])
         print(teks)
         if not tes:
             kirim_teks(teks)
@@ -447,6 +455,16 @@ def main():
     # 3) plan baru
     p = hitung_plan(df)
     atr_d1, gerak = hitung_atr_d1(ambil_d1(), df)
+    rt, rt_st, rt_kal, rt_info = (None, {}, "", "")
+    if P.emas and os.getenv("KIRIM_TES") != "1":
+        rt, rt_st, rt_kal, rt_info = RT.jalankan(atr_d1, C.muat())   # tebakan retrace + skor + kalibrasi
+        print("Retrace:", rt, "| filter:", rt_info)
+        if rt_kal:
+            print(rt_kal)
+            if not tes:
+                kirim_teks(rt_kal)
+    rt_label = RT.label(rt, p["arah"])
+    rt_teks = RT.baris_teks(rt, p["arah"], rt_st, rt_info) if P.emas else ""
     alasan = cek_filter(p, atr_d1, gerak)
     if alasan:                                   # Aturan 2: tidak kirim gambar plan
         teks = teks_tanpa_setup(p, alasan, atr_d1, gerak)
@@ -473,13 +491,27 @@ def main():
         else:
             kirim_teks(teks)
             print("Terkirim ke Telegram (plan pagi ditahan)")
-        C.catat(p, "MENUNGGU", LABEL, "Plan pagi ditahan", jenis="BAYANGAN", fb=fb, fb_label=fb_label)
+        C.catat(p, "MENUNGGU", LABEL, "Plan pagi ditahan", jenis="BAYANGAN", fb=fb, fb_label=fb_label,
+                retrace=rt_label)
+        C.simpan()
+        return
+
+    if P.emas and rt_st.get("filter_aktif") and rt_label == "BERLAWANAN":     # filter retrace (skor buruk)
+        teks = (f"⛔ <b>TRADING PLAN XAUUSD ditahan</b> — {p['waktu']:%a, %d %b %Y %H:%M} WITA\n"
+                + (f"⏰ {LABEL}\n" if LABEL else "") +
+                f"Plan {p['arah']} berlawanan dengan tebakan retrace, dan plan berlawanan sedang sering kena SL.\n\n"
+                + rt_teks + "<i>Plan tetap dicatat diam-diam untuk menilai filter ini.</i>")
+        print(teks)
+        if not tes:
+            kirim_teks(teks)
+        C.catat(p, "MENUNGGU", LABEL, "Ditahan filter retrace", jenis="TAHAN_RETRACE",
+                fb=fb, fb_label=fb_label, retrace=rt_label)
         C.simpan()
         return
 
     path = "trading_plan.png"
     gambar(df, p, path)
-    caption = teks_plan(p, atr_d1, gerak, fb)
+    caption = teks_plan(p, atr_d1, gerak, fb, rt_teks)
     print(caption)
     if tes:
         print(f"[tes] gambar disimpan di {path}, tidak dikirim")
@@ -487,7 +519,7 @@ def main():
         kirim(path, caption)
         print("Terkirim ke Telegram")
     if P.emas:
-        C.catat(p, "MENUNGGU", LABEL, fb=fb, fb_label=fb_label)
+        C.catat(p, "MENUNGGU", LABEL, fb=fb, fb_label=fb_label, retrace=rt_label)
         C.simpan()
 
 if __name__ == "__main__":
