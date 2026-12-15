@@ -136,6 +136,7 @@ def main():
     t = pd.DataFrame(baris)
     t.to_csv("hasil_uji_retrace.csv", index=False)
     tambahan(t)
+    adaptif(t)
     print(f"Gelombang >= {MIN_LEG} pip yang dinilai: {len(t)}\n")
 
     def tabel(kol, bins, label, judul):
@@ -209,6 +210,78 @@ def tambahan(t):
     print(f"semua        {f(y)}")
     for s_, x in y.groupby("sesi_B"):
         print(f"{s_:12s} {f(x)}")
+
+
+def adaptif(t):
+    """Walk-forward: aturan 'retrace >= T -> BALIK, kalau tidak LANJUT'.
+    T dipilih ulang tiap hari dari hasil N hari sebelumnya, per sesi (cadangan: semua sesi)."""
+    x = t[t.hasil.isin(["LANJUT", "BALIK"])].copy()
+    x["hari"] = (x.waktu - pd.Timedelta(hours=7)).dt.date          # hari dagang mulai 07:00 WITA
+    x["balik"] = x.hasil == "BALIK"
+    hari = sorted(x.hari.unique())
+    grid = {"pip": ("retrace", list(range(100, 425, 25)), 230),
+            "atr": ("retrace_atr", [round(v, 2) for v in np.arange(0.10, 0.65, 0.05)], 0.25)}
+
+    def pilih(train, kol, kandidat, bawaan):
+        if len(train) < 5:
+            return bawaan
+        skor = [((train[kol] >= T) == train.balik).mean() for T in kandidat]
+        best = max(skor)
+        cocok = [T for T, sk in zip(kandidat, skor) if sk == best]
+        return min(cocok, key=lambda T: abs(T - bawaan))
+
+    print("\n=== Kalibrasi otomatis (walk-forward) — akurasi menebak LANJUT/BALIK ===")
+    print("Aturan: retrace >= batas -> BALIK. Batas dipilih ulang tiap hari dari N hari sebelumnya.")
+    hasil = {}
+    for nama, (kol, kandidat, bawaan) in grid.items():
+        y = x.dropna(subset=[kol])
+        tetap = ((y[kol] >= bawaan) == y.balik)
+        hasil[f"TETAP {nama} ({bawaan})"] = (tetap.mean(), len(y), {s_: tetap[y.sesi == s_].mean() for s_ in y.sesi.unique()})
+        for N in (1, 3, 5, 10):
+            benar, n_, per = [], 0, {}
+            for d in hari[1:]:
+                idx = hari.index(d)
+                lalu = hari[max(0, idx - N):idx]
+                hari_ini = y[y.hari == d]
+                for s_, ev in hari_ini.groupby("sesi"):
+                    tr = y[y.hari.isin(lalu) & (y.sesi == s_)]
+                    if len(tr) < 5:
+                        tr = y[y.hari.isin(lalu)]
+                    T = pilih(tr, kol, kandidat, bawaan)
+                    ok = ((ev[kol] >= T) == ev.balik).tolist()
+                    benar += ok
+                    per.setdefault(s_, []).extend(ok)
+            hasil[f"BELAJAR {nama} {N} hari"] = (np.mean(benar), len(benar), {k: np.mean(v) for k, v in per.items()})
+        # usul user: pertahankan batas; ubah besok hanya kalau hari ini akurasinya < 60% (per sesi)
+        for N in (1, 3):
+            T_sesi, benar, per = {}, [], {}
+            for d in hari:
+                idx = hari.index(d)
+                for s_, ev in y[y.hari == d].groupby("sesi"):
+                    T = T_sesi.get(s_, bawaan)
+                    ok = ((ev[kol] >= T) == ev.balik).tolist()
+                    if idx > 0:
+                        benar += ok; per.setdefault(s_, []).extend(ok)
+                    if np.mean(ok) < 0.6:                     # salah -> kalibrasi untuk besok
+                        lalu = hari[max(0, idx - N + 1):idx + 1]
+                        tr = y[y.hari.isin(lalu) & (y.sesi == s_)]
+                        if len(tr) < 5:
+                            tr = y[y.hari.isin(lalu)]
+                        T_sesi[s_] = pilih(tr, kol, kandidat, T)
+            hasil[f"UBAH-JIKA-SALAH {nama} {N}h"] = (np.mean(benar), len(benar), {k: np.mean(v) for k, v in per.items()})
+    sesi_urut = ["Pagi 07-12", "Siang 12-19", "Malam 19-07"]
+    print(f"{'cara':26s} {'akurasi':>8s} {'n':>4s}  " + "  ".join(f"{s_[:5]:>6s}" for s_ in sesi_urut))
+    for k, (a, n_, per) in hasil.items():
+        print(f"{k:26s} {a*100:7.0f}% {n_:4d}  " + "  ".join(f"{per.get(s_, float('nan'))*100:5.0f}%" for s_ in sesi_urut))
+    # agresif vs tenang: ATR D1 hari itu dibanding median periode
+    y = x.dropna(subset=["retrace_atr"]).copy()
+    y["atr_pip"] = y.retrace / y.retrace_atr
+    med = y.atr_pip.median()
+    print(f"\nPasar agresif (ATR D1 > {med:.0f} pip) vs tenang — batas terbaik dalam pip:")
+    for nm, z in (("agresif", y[y.atr_pip > med]), ("tenang", y[y.atr_pip <= med])):
+        kandidat = list(range(100, 425, 25))
+        sk = [((z.retrace >= T) == z.balik).mean() for T in kandidat]
+        print(f"  {nm:8s} n={len(z):3d} batas terbaik {kandidat[int(np.argmax(sk))]} pip (akurasi {max(sk)*100:.0f}%)")
 
 
 if __name__ == "__main__":
