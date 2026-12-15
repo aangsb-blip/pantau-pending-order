@@ -137,6 +137,7 @@ def main():
     t.to_csv("hasil_uji_retrace.csv", index=False)
     tambahan(t)
     adaptif(t)
+    skor(t)
     print(f"Gelombang >= {MIN_LEG} pip yang dinilai: {len(t)}\n")
 
     def tabel(kol, bins, label, judul):
@@ -282,6 +283,58 @@ def adaptif(t):
         kandidat = list(range(100, 425, 25))
         sk = [((z.retrace >= T) == z.balik).mean() for T in kandidat]
         print(f"  {nm:8s} n={len(z):3d} batas terbaik {kandidat[int(np.argmax(sk))]} pip (akurasi {max(sk)*100:.0f}%)")
+
+
+def skor(t):
+    """Usul user: pakai batas yang ada; hitung kesalahan; kalau sudah salah K kali -> kalibrasi ulang
+    dari N kejadian terakhir (per sesi kalau cukup). Dibandingkan juga kalibrasi tiap kejadian."""
+    x = t[t.hasil.isin(["LANJUT", "BALIK"])].sort_values("waktu").reset_index(drop=True)
+    x["balik"] = x.hasil == "BALIK"
+    grid = {"pip": ("retrace", list(range(100, 425, 25)), 230),
+            "atr": ("retrace_atr", [round(v, 2) for v in np.arange(0.10, 0.65, 0.05)], 0.25)}
+
+    def pilih(tr, kol, kandidat, lama):
+        if len(tr) < 5:
+            return lama
+        sk = [((tr[kol] >= T) == tr.balik).mean() for T in kandidat]
+        best = max(sk)
+        return min([T for T, v in zip(kandidat, sk) if v == best], key=lambda T: abs(T - lama))
+
+    print("\n=== Skor kesalahan: kalibrasi ulang setelah salah K kali (dari N kejadian terakhir) ===")
+    print(f"{'cara':34s} {'akurasi':>8s} {'n':>4s} {'kalibrasi':>9s}  Pagi  Siang  Malam")
+    for nama, (kol, kandidat, bawaan) in grid.items():
+        y = x.dropna(subset=[kol]).reset_index(drop=True)
+        y10 = y.iloc[10:]
+        tetap = (y10[kol] >= bawaan) == y10.balik
+        per = {s_: tetap[y10.sesi == s_].mean() for s_ in y10.sesi.unique()}
+        print(f"{'TETAP '+nama+' '+str(bawaan):34s} {tetap.mean()*100:7.0f}% {len(y10):4d} {0:9d}  "
+              + "  ".join(f"{per.get(s_, np.nan)*100:4.0f}%" for s_ in ("Pagi 07-12", "Siang 12-19", "Malam 19-07")))
+        for mode in ("total", "beruntun"):
+            for K in (3, 5):
+                for N in (10, 20, 30):
+                    T = {}; salah = {}; benar = []; kal = 0; per = {}
+                    for i in range(len(y)):
+                        s_ = y.sesi[i]
+                        Ti = T.get(s_, bawaan)
+                        ok = bool((y[kol][i] >= Ti) == y.balik[i])
+                        if i >= 10:
+                            benar.append(ok); per.setdefault(s_, []).append(ok)
+                        salah[s_] = 0 if (ok and mode == "beruntun") else salah.get(s_, 0) + (0 if ok else 1)
+                        if salah[s_] >= K:
+                            lalu = y.iloc[max(0, i + 1 - 3 * N):i + 1]
+                            tr = lalu[lalu.sesi == s_].tail(N)
+                            if len(tr) < 8:
+                                tr = y.iloc[max(0, i + 1 - N):i + 1]
+                            T[s_] = pilih(tr, kol, kandidat, Ti); salah[s_] = 0; kal += 1
+                    print(f"{f'SKOR {nama}: salah {K}x {mode}, N={N}':34s} {np.mean(benar)*100:7.0f}% {len(benar):4d} {kal:9d}  "
+                          + "  ".join(f"{np.mean(per.get(s_, [np.nan]))*100:4.0f}%" for s_ in ("Pagi 07-12", "Siang 12-19", "Malam 19-07")))
+        for N in (10, 20, 30):
+            benar = []
+            for i in range(10, len(y)):
+                tr = y.iloc[max(0, i - N):i]
+                Ti = pilih(tr, kol, kandidat, bawaan)
+                benar.append(bool((y[kol][i] >= Ti) == y.balik[i]))
+            print(f"{f'TIAP KEJADIAN {nama}, N={N}':34s} {np.mean(benar)*100:7.0f}% {len(benar):4d}")
 
 
 if __name__ == "__main__":
