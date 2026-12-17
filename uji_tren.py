@@ -34,6 +34,11 @@ def main():
         print("  per sesi mulai (median pip): " + ", ".join(f"{s} {x.pip.median():.0f} (n={len(x)})" for s, x in t.groupby("sesi")))
         big = t.sort_values("pip", ascending=False).head(5)
         print("  5 tren terbesar: " + "; ".join(f"{r.mulai:%d %b %H:%M} {r.arah} {r.pip:.0f}" for r in big.itertuples()))
+        print("  PELUANG BERSYARAT (kalau tren sudah lewat X, berapa persen yang sampai Y):")
+        for a in (300, 400, 500, 600, 700, 800, 900, 1000, 1200):
+            n = (t.pip >= a).sum()
+            if n == 0: continue
+            print(f"    lewat {a:4d} (n={n:3d}): " + " | ".join(f">={b} {((t.pip >= b).sum()/n)*100:3.0f}%" for b in (a+100, a+200, a+300, a+500, 1000, 1500) if b > a))
         print()
 
 if __name__ == "__main__":
