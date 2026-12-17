@@ -1,0 +1,24 @@
+name: Uji Panjang Tren
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [uji-tren]
+    paths: [uji_tren.py, .github/workflows/uji_tren.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  uji:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas numpy
+      - run: python uji_tren.py
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
