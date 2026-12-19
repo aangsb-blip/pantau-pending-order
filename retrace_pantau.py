@@ -1,16 +1,18 @@
 """
 retrace_pantau.py - Tebakan retrace (LANJUT / BALIK) untuk trading plan XAUUSD, dengan skor & kalibrasi diri.
 
-Dasar (uji M1 31 Okt - 15 Des 2026, 176 gelombang >= 300 pip):
-  batas = k x ATR D1 (awal k = 0,25) -> retrace >= batas: tebak BALIK, kalau tidak: LANJUT (akurasi ~75%).
+Aturan (permintaan user 19 Des 2026): retrace >= 300 pip = WASPADA BALIK ARAH (tebak BALIK), di bawah itu LANJUT.
+  Batas tetap 300 pip (BATAS_BALIK_PIP), tidak lagi k x ATR D1. Uji M1 2024-2026: pullback 100-200 pip lanjut ~88%,
+  200-300 pip ~63%, >= 300 pip lanjut tinggal ~32-48%.
+  (Sebelumnya: batas = k x ATR D1, awal k = 0,25 ~ 200 pip, dengan kalibrasi otomatis.)
 Cara kerja tiap kali trading plan jalan:
   1. Ambil M1 ~2,8 hari, cari gelombang terakhir A->B (zigzag 100 pip, minimal 300 pip, B maks 12 jam lalu)
      dan retrace dari B sampai titik terjauh C sejauh ini.
   2. Catat tebakan PERTAMA untuk gelombang itu di catatan/retrace_log.csv (tidak diubah sesudahnya).
   3. Nilai tebakan lama: LANJUT = harga menembus B lebih dulu; BALIK = harga menembus C lebih dari 50 pip
      lebih dulu; dalam 8 jam tidak keduanya = SIDEWAYS (tidak dihitung).
-  4. Kalibrasi harian (aturan user): tiap hari dagang yang selesai dicek sekali. Akurasi hari itu (semua sesi,
-     minimal 3 tebakan) < 50% -> k dihitung ulang dari 20 tebakan terakhir. Seimbang (>= 50%) -> tidak diubah.
+  4. Kalibrasi harian otomatis DIMATIKAN (KALIBRASI_AKTIF = False) karena batas sekarang tetap 300 pip.
+     Kode lama dibiarkan; ubah ke True kalau ingin batas k x ATR yang menyesuaikan diri lagi.
   5. Filter (aturan user): aktif hanya kalau skornya buruk, yaitu dari 10 plan terakhir yang BERLAWANAN dengan
      tebakan retrace (minimal 5), 60% atau lebih kena SL sebelum TP1. Kalau aktif, plan yang berlawanan ditahan.
 """
@@ -26,6 +28,8 @@ UMUR_MAKS_JAM = 12
 HORIZON_JAM = 8
 LEBIH_C_PIP = 50
 K_AWAL = 0.25
+BATAS_BALIK_PIP = 300      # retrace >= ini = waspada balik arah (aturan user)
+KALIBRASI_AKTIF = False    # True = kembali ke batas k x ATR D1 + kalibrasi harian
 GRID_K = [round(v, 2) for v in np.arange(0.10, 0.65, 0.05)]
 LOG = os.getenv("RETRACE_LOG", "catatan/retrace_log.csv")
 STATE = os.getenv("RETRACE_STATE", "catatan/retrace_state.json")
@@ -146,7 +150,11 @@ def analisa(m1, atr_d1, k):
         else:
             break
     atr_pip = atr_d1 / PIP
-    batas = k * atr_pip
+    if KALIBRASI_AKTIF:
+        batas = k * atr_pip
+    else:
+        batas = BATAS_BALIK_PIP
+        k = batas / atr_pip                 # hanya untuk catatan: batas 300 pip setara berapa x ATR hari ini
     tebakan = "BALIK" if D >= batas else "LANJUT"
     dukung = ("BUY" if naik else "SELL") if tebakan == "LANJUT" else ("SELL" if naik else "BUY")
     w = t.iloc[-1].to_pydatetime()
@@ -200,6 +208,8 @@ def nilai(rows, m1):
 
 def kalibrasi(rows, st, sekarang):
     """Cek tiap hari dagang yang sudah lewat, sekali saja. Kembalikan teks pemberitahuan (atau '')."""
+    if not KALIBRASI_AKTIF:
+        return ""                                        # batas tetap 300 pip -> tidak dikalibrasi
     kemarin = hari_dagang(sekarang) - timedelta(days=1)
     dinilai = [r for r in rows if r.get("benar") in ("0", "1")]
     pesan = []
@@ -280,7 +290,8 @@ def baris_teks(a, arah_plan, st, info_filter):
     arti = (f"tren {a['arah_leg'].lower()} kemungkinan LANJUT" if a["tebakan"] == "LANJUT"
             else f"WASPADA BALIK dari tren {a['arah_leg'].lower()}")
     return (f"Retrace: {a['retrace_pip']:.0f} pip dari gelombang {a['leg_pip']:.0f} pip, "
-            f"tembus {a['struktur']} struktur | batas {a['batas_pip']:.0f} pip ({a['k']:.2f}×ATR, pasar {agresif})\n"
+            f"tembus {a['struktur']} struktur | batas {a['batas_pip']:.0f} pip"
+            + (f" ({a['k']:.2f}×ATR" if KALIBRASI_AKTIF else f" (tetap, ≈{a['k']:.2f}×ATR") + f", pasar {agresif})\n"
             f"→ {arti} — {'✅' if lb == 'SEARAH' else '⚠️'} {lb} plan "
             f"| filter {'AKTIF' if st.get('filter_aktif') else 'pantau'} ({info_filter})\n")
 
@@ -300,6 +311,9 @@ def ringkasan(hari=7, sekarang=None):
         b.append("• Per sesi: " + " | ".join(f"{s} {pct([r for r in dinilai if r['sesi'] == s])}"
                                              for s in ("Pagi", "Siang", "Malam")))
     kal = [k for k in st["kalibrasi"] if k["hari"] >= str((sekarang - timedelta(days=hari)).date())]
-    b.append(f"• Batas sekarang {st['k']:.2f} × ATR D1 | kalibrasi minggu ini: {len(kal)} kali")
+    if KALIBRASI_AKTIF:
+        b.append(f"• Batas sekarang {st['k']:.2f} × ATR D1 | kalibrasi minggu ini: {len(kal)} kali")
+    else:
+        b.append(f"• Batas waspada balik: {BATAS_BALIK_PIP} pip (tetap, tanpa kalibrasi)")
     b.append(f"• Filter: {'AKTIF' if st.get('filter_aktif') else 'belum aktif (pantau skor)'}")
     return "\n".join(b)
