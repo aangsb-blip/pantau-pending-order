@@ -5,6 +5,10 @@ Aturan (permintaan user 19 Des 2026): retrace >= 300 pip = WASPADA BALIK ARAH (t
   Batas tetap 300 pip (BATAS_BALIK_PIP), tidak lagi k x ATR D1. Uji M1 2024-2026: pullback 100-200 pip lanjut ~88%,
   200-300 pip ~63%, >= 300 pip lanjut tinggal ~32-48%.
   (Sebelumnya: batas = k x ATR D1, awal k = 0,25 ~ 200 pip, dengan kalibrasi otomatis.)
+Pair lain (19 Des 2026): semua angka pip di file ini adalah PIP EMAS, lalu dikonversi ke pair aktif dengan
+  aturan tabel "Teori peluang reversal atau pullback": jarak pair = pip emas x 0,1 x (ATR D1 pair / ATR D1 XAUUSD).
+  Contoh ATR EURUSD 64 pip & emas 922 pip: batas 300 pip emas = 300 x 64 / 922 = 21 pip EURUSD.
+  Catatan pair lain disimpan terpisah (catatan/retrace_log_<PAIR>.csv) supaya skor emas tidak tercampur.
 Cara kerja tiap kali trading plan jalan:
   1. Ambil M1 ~2,8 hari, cari gelombang terakhir A->B (zigzag 100 pip, minimal 300 pip, B maks 12 jam lalu)
      dan retrace dari B sampai titik terjauh C sejauh ini.
@@ -35,7 +39,11 @@ LOG = os.getenv("RETRACE_LOG", "catatan/retrace_log.csv")
 STATE = os.getenv("RETRACE_STATE", "catatan/retrace_state.json")
 FMT = "%Y-%m-%d %H:%M"
 KOLOM = ["id", "waktu", "sesi", "arah_leg", "A", "B", "C", "leg_pip", "retrace_pip", "atr_pip", "k",
-         "batas_pip", "struktur", "tebakan", "arah_dukung", "status", "hasil", "benar", "waktu_selesai"]
+         "batas_pip", "struktur", "tebakan", "arah_dukung", "status", "hasil", "benar", "waktu_selesai", "skala"]
+# Skala = harga per 1 "pip emas" untuk pair yang sedang dianalisa. Emas: 0,1. Pair lain diisi jalankan().
+SKALA = PIP
+PIP_TAMPIL = PIP           # ukuran 1 pip pair aktif, hanya untuk teks Telegram
+PAIR_KODE = "XAUUSD"
 
 
 # ------------------------------------------------------------------ data & util
@@ -129,11 +137,11 @@ def analisa(m1, atr_d1, k):
     if atr_d1 is None or atr_d1 <= 0 or len(m1) < 200:
         return None
     h, l, t = m1.high.values, m1.low.values, m1.datetime
-    sw = zigzag(h, l, AMBANG * PIP)
+    sw = zigzag(h, l, AMBANG * SKALA)
     if len(sw) < 2:
         return None
     (iA, A, _), (iB, B, tB) = sw[-2], sw[-1]
-    leg = abs(B - A) / PIP
+    leg = abs(B - A) / SKALA
     if leg < MIN_LEG or (t.iloc[-1] - t.iloc[iB]) > timedelta(hours=UMUR_MAKS_JAM):
         return None
     naik = tB == 1
@@ -141,15 +149,15 @@ def analisa(m1, atr_d1, k):
     if not len(sesudah):
         return None
     C = sesudah.low.min() if naik else sesudah.high.max()
-    D = abs(B - C) / PIP
-    kecil = [p for (ix, p, tp) in zigzag(h, l, AMBANG_KECIL * PIP) if iA < ix < iB and tp == (-1 if naik else 1)]
+    D = abs(B - C) / SKALA
+    kecil = [p for (ix, p, tp) in zigzag(h, l, AMBANG_KECIL * SKALA) if iA < ix < iB and tp == (-1 if naik else 1)]
     struktur = 0
     for pm in reversed(kecil):
         if (C < pm) if naik else (C > pm):
             struktur += 1
         else:
             break
-    atr_pip = atr_d1 / PIP
+    atr_pip = atr_d1 / SKALA                 # ATR dalam pip emas (pair lain: setara ATR emas)
     if KALIBRASI_AKTIF:
         batas = k * atr_pip
     else:
@@ -161,7 +169,7 @@ def analisa(m1, atr_d1, k):
     return dict(waktu=w, sesi=sesi(w.hour), arah_leg="NAIK" if naik else "TURUN", A=A, B=B, C=C,
                 B_waktu=t.iloc[iB].to_pydatetime(), leg_pip=leg, retrace_pip=D, atr_pip=atr_pip, k=k,
                 batas_pip=batas, struktur=struktur, tebakan=tebakan, arah_dukung=dukung,
-                harga=m1.close.iloc[-1])
+                harga=m1.close.iloc[-1], skala=SKALA)
 
 
 # ------------------------------------------------------------------ catat, nilai, kalibrasi
@@ -173,7 +181,7 @@ def catat(rows, a):
                      A=f"{a['A']:.2f}", B=f"{a['B']:.2f}", C=f"{a['C']:.2f}", leg_pip=f"{a['leg_pip']:.0f}",
                      retrace_pip=f"{a['retrace_pip']:.0f}", atr_pip=f"{a['atr_pip']:.0f}", k=f"{a['k']:.2f}",
                      batas_pip=f"{a['batas_pip']:.0f}", struktur=str(a["struktur"]), tebakan=a["tebakan"],
-                     arah_dukung=a["arah_dukung"], status="MENUNGGU"))
+                     arah_dukung=a["arah_dukung"], status="MENUNGGU", skala=f"{a['skala']:.6g}"))
     return True
 
 
@@ -188,7 +196,8 @@ def nilai(rows, m1):
             continue
         naik = r["arah_leg"] == "NAIK"
         B, C = float(r["B"]), float(r["C"])
-        lewat = C - LEBIH_C_PIP * PIP if naik else C + LEBIH_C_PIP * PIP
+        sk = float(r.get("skala") or PIP)
+        lewat = C - LEBIH_C_PIP * sk if naik else C + LEBIH_C_PIP * sk
         x = m1[m1.datetime > t0]
         for _, b in x.iterrows():
             if b.datetime > t0 + timedelta(hours=HORIZON_JAM):
@@ -256,11 +265,36 @@ def cek_filter(plan_rows, st):
 
 
 # ------------------------------------------------------------------ untuk trading plan
-def jalankan(atr_d1, plan_rows):
-    """Dipanggil trading plan. Hasil: (analisa|None, state, teks_kalibrasi, info_filter). Gagal -> None."""
+def siapkan_pair(pair, atr_d1, atr_emas):
+    """Atur skala & file catatan untuk pair aktif. Return teks alasan kalau tidak bisa (else None)."""
+    global SKALA, PIP_TAMPIL, PAIR_KODE, LOG, STATE
+    if pair is None or pair.emas:
+        SKALA, PIP_TAMPIL, PAIR_KODE = PIP, PIP, "XAUUSD"
+        return None
+    PAIR_KODE, PIP_TAMPIL = pair.kode, pair.pip
+    if not atr_d1 or not atr_emas:
+        return "ATR D1 pair/emas belum tersedia, batas tidak bisa dikonversi"
+    SKALA = PIP * atr_d1 / atr_emas                 # harga per 1 pip emas
+    akhiran = f"_{pair.kode}"
+    for nama in ("LOG", "STATE"):
+        dasar, ext = os.path.splitext(globals()[nama])
+        if not dasar.endswith(akhiran):
+            globals()[nama] = dasar + akhiran + ext
+    return None
+
+
+def jalankan(atr_d1, plan_rows, pair=None, atr_emas=None, simbol="XAU/USD"):
+    """Dipanggil trading plan. Hasil: (analisa|None, state, teks_kalibrasi, info_filter). Gagal -> None.
+    Pair selain emas: isi pair (kontrol_pair.Pair), atr_emas (ATR D1 XAUUSD, harga) dan simbol Twelve Data."""
+    alasan = siapkan_pair(pair, atr_d1, atr_emas)
     st = baca_state()
+    if alasan:
+        print("Retrace:", alasan)
+        return None, st, "", alasan
+    if PAIR_KODE != "XAUUSD":
+        plan_rows = []                              # filter retrace hanya untuk plan emas (catatan plan emas)
     try:
-        m1 = ambil_m1()
+        m1 = ambil_m1(simbol)
     except Exception as e:
         print("Retrace: M1 gagal:", e)
         return None, st, "", ""
@@ -271,6 +305,8 @@ def jalankan(atr_d1, plan_rows):
     if a:
         catat(rows, a)
     aktif, info = cek_filter(plan_rows, st)
+    if PAIR_KODE != "XAUUSD":
+        info = "filter hanya untuk XAUUSD"
     simpan_log(rows)
     simpan_state(st)
     return a, st, teks_kal, info
@@ -282,16 +318,26 @@ def label(a, arah_plan):
     return "SEARAH" if a["arah_dukung"] == arah_plan else "BERLAWANAN"
 
 
+def _pip(x_pip_emas):
+    """Jarak dalam pip emas -> teks pip pair aktif."""
+    return f"{x_pip_emas * SKALA / PIP_TAMPIL:,.0f} pip"
+
+
 def baris_teks(a, arah_plan, st, info_filter):
     if not a:
-        return "Retrace: belum ada gelombang ≥ 300 pip yang baru\n"
+        if PAIR_KODE != "XAUUSD" and SKALA == PIP:
+            return f"Retrace: belum dihitung ({info_filter})\n" if info_filter else ""
+        return f"Retrace: belum ada gelombang ≥ {_pip(MIN_LEG)} yang baru\n"
     lb = label(a, arah_plan)
     agresif = "AGRESIF" if a["atr_pip"] >= 800 else "TENANG"
     arti = (f"tren {a['arah_leg'].lower()} kemungkinan LANJUT" if a["tebakan"] == "LANJUT"
             else f"WASPADA BALIK dari tren {a['arah_leg'].lower()}")
-    return (f"Retrace: {a['retrace_pip']:.0f} pip dari gelombang {a['leg_pip']:.0f} pip, "
-            f"tembus {a['struktur']} struktur | batas {a['batas_pip']:.0f} pip"
-            + (f" ({a['k']:.2f}×ATR" if KALIBRASI_AKTIF else f" (tetap, ≈{a['k']:.2f}×ATR") + f", pasar {agresif})\n"
+    setara = "" if PAIR_KODE == "XAUUSD" else f" = {a['batas_pip']:.0f} pip emas × ATR {PAIR_KODE}/ATR emas"
+    ket_batas = f"{a['k']:.2f}×ATR" if KALIBRASI_AKTIF else f"tetap, ≈{a['k']:.2f}×ATR"
+    if PAIR_KODE == "XAUUSD":
+        ket_batas += f", pasar {agresif}"
+    return (f"Retrace: {_pip(a['retrace_pip'])} dari gelombang {_pip(a['leg_pip'])}, "
+            f"tembus {a['struktur']} struktur | batas {_pip(a['batas_pip'])}{setara} ({ket_batas})\n"
             f"→ {arti} — {'✅' if lb == 'SEARAH' else '⚠️'} {lb} plan "
             f"| filter {'AKTIF' if st.get('filter_aktif') else 'pantau'} ({info_filter})\n")
 
