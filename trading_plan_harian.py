@@ -73,13 +73,13 @@ def ambil_data():
         df[c] = df[c].astype(float)
     return df.sort_values("datetime").reset_index(drop=True)
 
-def ambil_d1():
+def ambil_d1(simbol=None):
     """Candle harian (zona waktu UTC = hari server broker). Gagal -> None, plan tetap jalan."""
     if os.getenv("KIRIM_TES") == "1":
         return None
     try:
         r = requests.get("https://api.twelvedata.com/time_series", params={
-            "symbol": SIMBOL, "interval": "1day", "outputsize": ATR_D1_PERIODE + 6,
+            "symbol": simbol or SIMBOL, "interval": "1day", "outputsize": ATR_D1_PERIODE + 6,
             "timezone": "UTC", "apikey": os.environ["TWELVEDATA_API_KEY"].strip()}, timeout=30)
         j = r.json()
         if j.get("status") != "ok":
@@ -456,15 +456,18 @@ def main():
     p = hitung_plan(df)
     atr_d1, gerak = hitung_atr_d1(ambil_d1(), df)
     rt, rt_st, rt_kal, rt_info = (None, {}, "", "")
-    if P.emas and os.getenv("KIRIM_TES") != "1":
-        rt, rt_st, rt_kal, rt_info = RT.jalankan(atr_d1, C.muat())   # tebakan retrace + skor + kalibrasi
+    if os.getenv("KIRIM_TES") != "1":
+        # pair lain: batas retrace dikonversi dari emas lewat ATR D1 pair / ATR D1 XAUUSD (1 permintaan D1 tambahan)
+        atr_emas = atr_d1 if P.emas else hitung_atr_d1(ambil_d1("XAU/USD"), df)[0]
+        rt, rt_st, rt_kal, rt_info = RT.jalankan(atr_d1, C.muat() if P.emas else [], pair=P,
+                                                 atr_emas=atr_emas, simbol=SIMBOL)   # tebakan retrace + skor
         print("Retrace:", rt, "| filter:", rt_info)
         if rt_kal:
             print(rt_kal)
             if not tes:
                 kirim_teks(rt_kal)
     rt_label = RT.label(rt, p["arah"])
-    rt_teks = RT.baris_teks(rt, p["arah"], rt_st, rt_info) if P.emas else ""
+    rt_teks = RT.baris_teks(rt, p["arah"], rt_st, rt_info)
     alasan = cek_filter(p, atr_d1, gerak)
     if alasan:                                   # Aturan 2: tidak kirim gambar plan
         teks = teks_tanpa_setup(p, alasan, atr_d1, gerak)
