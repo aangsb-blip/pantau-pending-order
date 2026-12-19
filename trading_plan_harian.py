@@ -411,13 +411,18 @@ def kirim_teks(teks):
     r.raise_for_status()
 
 def main():
-    global SIMBOL, P
+    global SIMBOL, P, LABEL
     tes = os.getenv("KIRIM_TES") == "1" or os.getenv("TANPA_KIRIM") == "1"
     aktif = KP.baca()                            # pair pilihan /request di Telegram
     print("Pair aktif:", aktif)
     if aktif.exit:
         print("Mode /exit: semua pengiriman berhenti sampai /request atau /start. Tidak ada yang dikirim.")
         return
+    if os.getenv("AKHIR_PEKAN_KRIPTO") == "1":   # jadwal Sabtu/Minggu dari cron: hanya untuk aset kripto
+        if not aktif.kripto:
+            print(f"Jadwal akhir pekan khusus kripto; pair aktif {aktif.kode} bukan kripto, tidak dikirim.")
+            return
+        LABEL = LABEL or "Akhir pekan (kripto)"
     if "--ringkasan" not in sys.argv:            # ringkasan = review plan XAUUSD, tetap emas
         if "--pagi" in sys.argv and not aktif.emas:
             print(f"Plan pagi khusus hanya untuk XAUUSD; pair aktif {aktif.kode}, tidak dikirim.")

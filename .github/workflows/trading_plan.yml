@@ -3,12 +3,21 @@ name: Trading Plan Harian XAUUSD
 on:
   # Jadwal dipicu dari Apps Script "Pantau XAUUSD" (cekDanKirimTradingPlan): 3x per sesi,
   # ~10 menit sebelum jam-jam impulsif (Pagi, Siang, Malam WITA), Senin-Jumat. Timeframe M15..
-  # Cron GitHub sengaja tidak dipakai (sering telat & bisa dobel kirim).
+  # Cron GitHub sengaja tidak dipakai di hari kerja (sering telat & bisa dobel kirim); hanya untuk plan pagi
+  # dan untuk akhir pekan khusus kripto (lihat schedule).
   workflow_dispatch:          # tombol "Run workflow" manual
   repository_dispatch:        # pemicu dari Google Apps Script
     types: [trading_plan, plan_pagi]   # plan_pagi: plan pagi khusus (bisa dipicu Apps Script ±09:00)
   schedule:
     - cron: "2 1 * * 1-5"     # 01:02 UTC = 09:02 WITA Senin-Jumat: PLAN PAGI KHUSUS (telat pun tetap aman)
+    # AKHIR PEKAN, KHUSUS KRIPTO (Apps Script hanya memicu Senin-Jumat). Jam sama dengan hari kerja:
+    # 08:07, 08:52, 09:52, 13:22, 14:52, 16:22, 20:52, 21:52, 23:22 WITA, Sabtu & Minggu.
+    # Kalau pair aktif bukan kripto, program langsung berhenti tanpa mengirim apa pun.
+    # Catatan: cron GitHub bisa telat beberapa menit sampai puluhan menit.
+    - cron: "7 0 * * 0,6"
+    - cron: "52 0,1,12,13 * * 0,6"
+    - cron: "22 5,8,15 * * 0,6"
+    - cron: "52 6 * * 0,6"
 
 concurrency:
   group: trading-plan
@@ -30,13 +39,14 @@ jobs:
           python-version: "3.11"
       - run: pip install requests pandas numpy matplotlib
       - name: Kirim trading plan
-        run: python trading_plan_harian.py ${{ (github.event_name == 'schedule' || github.event.action == 'plan_pagi') && '--pagi' || '' }}
+        run: python trading_plan_harian.py ${{ (github.event.schedule == '2 1 * * 1-5' || github.event.action == 'plan_pagi') && '--pagi' || '' }}
         env:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ github.token }}      # baca pair aktif (kontrol/pair_aktif.json)
           SESI_LABEL: ${{ github.event.client_payload.label }}
+          AKHIR_PEKAN_KRIPTO: ${{ github.event_name == 'schedule' && github.event.schedule != '2 1 * * 1-5' && '1' || '' }}
       - name: Simpan catatan plan ke repo
         if: always()
         run: |
