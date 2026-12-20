@@ -25,6 +25,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write              # pemicu_akhir_pekan.py memicu trading_plan.yml (workflow_dispatch)
 
 jobs:
   pantau:
@@ -59,6 +60,14 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ github.token }}      # baca pair aktif (kontrol/pair_aktif.json)
         run: python pantau_momen.py --once ${{ inputs.kirim_tes == true && '--kirim-sekarang' || '' }}
+
+      # Sabtu/Minggu: picu trading plan di jam-jam plan kalau pair aktif kripto (cron GitHub terlalu telat).
+      - name: Pemicu trading plan akhir pekan (kripto)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python pemicu_akhir_pekan.py
 
       - name: Simpan status
         if: always()
