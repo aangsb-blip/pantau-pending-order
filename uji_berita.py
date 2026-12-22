@@ -30,33 +30,44 @@ def main():
     klaim = np.array([np.datetime64(d + pd.Timedelta(hours=21, minutes=30)) for d in hari if d.weekday() == 3])
     # lonjakan: rentang 15 menit >= 200 pip
     rng15 = (pd.Series(h).rolling(15).max() - pd.Series(l).rolling(15).min()).values / PIP
-    lonjak = rng15 >= 200
-    print(f"Menit dengan lonjakan >= 200 pip/15 mnt: {lonjak.sum()} | hari berlonjakan: {pd.Series(df.datetime[lonjak].dt.date).nunique()}")
+    lonjak = rng15 >= 300
+    print(f"Menit dengan lonjakan >= 300 pip/15 mnt: {lonjak.sum()} | hari berlonjakan: {pd.Series(df.datetime[lonjak].dt.date).nunique()}")
 
-    sw = zigzag(h, l, 100 * PIP)
-    rows = []
-    for k in range(len(sw) - 2):
-        (iA, A, _), (iB, B, tB), (iC, C, _) = sw[k], sw[k + 1], sw[k + 2]
-        if abs(B - A) / PIP < 400 or abs(C - B) / PIP < 300:
+    # kejadian: tren (diukur dengan ambang balik 300 pip) sepanjang >= 400 pip, lalu koreksi 300 pip dari ujungnya
+    kej = []
+    arah, awal, ujung, iU = 0, (h[0] + l[0]) / 2, None, 0
+    hi, lo, ihi, ilo = h[0], l[0], 0, 0
+    for i in range(1, len(df)):
+        if arah == 0:
+            if h[i] > hi: hi, ihi = h[i], i
+            if l[i] < lo: lo, ilo = l[i], i
+            if hi - lo >= 300 * PIP:
+                if ihi > ilo: arah, awal, ujung, iU = 1, lo, hi, ihi
+                else:         arah, awal, ujung, iU = -1, hi, lo, ilo
             continue
-        naik = tB == 1          # tren lama naik, koreksi turun
-        s = -1 if naik else 1   # arah koreksi
-        lvl300 = B + s * 300 * PIP; lvl450 = B + s * 450 * PIP
-        j = iB + 1
-        while j <= iC and not ((l[j] <= lvl300) if naik else (h[j] >= lvl300)):
-            j += 1
-        if j > iC: continue
-        iE = j; batas = t[iE] + np.timedelta64(12, "h")
-        hasil = "TIDAK_JELAS"
-        for m in range(iE, len(df)):
-            if t[m] > batas: break
+        if arah == 1:
+            if h[i] > ujung: ujung, iU = h[i], i
+            elif ujung - l[i] >= 300 * PIP:
+                if (ujung - awal) / PIP >= 400: kej.append((iU, ujung, True, i, awal))
+                arah, awal, ujung, iU = -1, ujung, l[i], i
+        else:
+            if l[i] < ujung: ujung, iU = l[i], i
+            elif h[i] - ujung >= 300 * PIP:
+                if (awal - ujung) / PIP >= 400: kej.append((iU, ujung, False, i, awal))
+                arah, awal, ujung, iU = 1, ujung, h[i], i
+    rows = []
+    for iB, B, naik, iE, A in kej:
+        lvl450 = B - 450 * PIP if naik else B + 450 * PIP
+        batas = t[iE] + np.timedelta64(12, "h")
+        hasil = None
+        for m in range(iE + 1, len(df)):
+            if t[m] > batas: hasil = "TIDAK_JELAS"; break
             tembusB = (h[m] > B) if naik else (l[m] < B)
             lanjut = (l[m] <= lvl450) if naik else (h[m] >= lvl450)
-            if tembusB and lanjut: break
+            if tembusB and lanjut: hasil = "TIDAK_JELAS"; break
             if tembusB: hasil = "GAGAL"; break
             if lanjut: hasil = "BERHASIL"; break
-        else:
-            continue
+        if hasil is None: continue
         tE = t[iE]
         dekat = lambda arr, a, b: bool(((arr >= tE - np.timedelta64(a, "m")) & (arr <= tE + np.timedelta64(b, "m"))).any())
         ada_besar = dekat(berita, 120, 240)
@@ -83,7 +94,7 @@ def main():
     print("Berita terjadwal besar (2 jam sebelum s/d 4 jam sesudah):")
     ringkas("ada berita besar", x[x.besar]); ringkas("tanpa berita besar", x[~x.besar])
     ringkas("ada klaim pengangguran (Kamis)", x[x.klaim & ~x.besar])
-    print("Lonjakan >= 200 pip dalam 15 menit (1 jam sebelum s/d 4 jam sesudah):")
+    print("Lonjakan >= 300 pip dalam 15 menit (1 jam sebelum s/d 4 jam sesudah):")
     ringkas("ada lonjakan", x[x.lonjak]); ringkas("tanpa lonjakan", x[~x.lonjak])
     print("Koreksi 300 pip tercapai dalam <= 30 menit (tegak lurus):")
     ringkas("cepat <= 30 mnt", x[x.cepat]); ringkas("lebih lambat", x[~x.cepat])
